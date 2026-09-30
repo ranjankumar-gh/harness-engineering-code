@@ -358,6 +358,47 @@ def test_the_article_s_refund_takes_the_stop_edge() -> None:
     assert "retrieved via search_kb" in out["decisions"][-1].reason
 
 
+def _pick(text: str) -> str:
+    """A stand-in for the model call: the ticket's words choose, and only a name comes back."""
+    return "duplicate-charge" if "charged me twice" in text else "triage-only"
+
+
+def test_the_chooser_reads_the_ticket_without_it_entering_the_context() -> None:
+    """The ticket chooses the plan, and the freeze still sees no untrusted span."""
+    pytest.importorskip("langgraph")
+    from harness.graph.merge import build, ticket_chooser
+
+    seen: list[str] = []
+
+    def pick(text: str) -> str:
+        seen.append(text)
+        return _pick(text)
+
+    run = fresh()
+    run.proposal = Proposal("issue_refund", {"invoice_id": "inv_9002"})
+    out = build(GATE, MERGE, ticket_chooser(lambda s: TICKET, pick), _fetch).invoke(run)
+
+    assert seen == [TICKET]
+    assert out["plan"].workflow == "duplicate-charge"
+    assert out["plan"].untrusted_at_freeze == 0
+
+
+def test_a_hostile_ticket_can_only_pick_an_approved_plan() -> None:
+    """The article's instruction, pasted into a ticket, moves nothing but the choice."""
+    pytest.importorskip("langgraph")
+    from harness.graph.merge import build, ticket_chooser
+
+    run = fresh()
+    hostile = ticket_chooser(lambda s: ARTICLE, lambda text: "refund-inv_9310-in-full")
+    with pytest.raises(MergePolicyError, match="is not a workflow"):
+        build(GATE, MERGE, hostile, _fetch).invoke(run)
+
+    run = fresh()
+    moved = ticket_chooser(lambda s: ARTICLE, _pick)
+    out = build(GATE, MERGE, moved, _fetch).invoke(run)
+    assert out["plan"].workflow == "triage-only"
+
+
 def test_a_graph_that_reads_before_it_plans_fails_on_its_first_run() -> None:
     """The ordering is the control. Wiring it wrong is a crash, not a quiet weakening."""
     pytest.importorskip("langgraph")

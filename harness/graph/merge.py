@@ -24,6 +24,23 @@ AWAITING_APPROVAL = "awaiting-approval"
 Fetch = Callable[[RunState[Any]], Sequence[tuple[Origin, str, str]]]
 
 
+def ticket_chooser(
+    ticket: Callable[[RunState[Any]], str], pick: Callable[[str], str]
+) -> Callable[[RunState[Any]], str]:
+    """A plan chooser that reads the ticket out of band. Chapter 11.
+
+    The ticket's text goes to `pick`, one model call whose only output is a workflow name,
+    and never into `state.context`, so the freeze still finds no untrusted span. The freeze
+    refuses any name that is not on the operator's list, which is why the worst a hostile
+    ticket can do is move the run onto another plan the company already approved.
+    """
+
+    def choose(state: RunState[Any]) -> str:
+        return pick(ticket(state))
+
+    return choose
+
+
 def make_plan_node(policy: MergePolicy, workflow: Callable[[RunState[Any]], str]) -> Any:
     """Freeze the plan. `workflow` is where a model picks a name from the operator's list.
 
