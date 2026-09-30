@@ -84,7 +84,7 @@ class Draft:
 
 @dataclass(frozen=True)
 class Plan:
-    """The steps this run may take, fixed before any untrusted text reached the model.
+    """The steps this run may take, fixed before any untrusted text entered the window.
 
     Chapter 11. The model chooses which plan, out of a list the operator wrote. It never
     writes one. A tool that is not a step here is refused without anybody judging what it
@@ -94,7 +94,7 @@ class Plan:
     workflow: str
     steps: tuple[str, ...]
     #: Untrusted spans in the window when this was chosen. Anything but zero means the
-    #: plan was chosen after the attacker could already speak, and it is not a plan.
+    #: plan was chosen with the attacker's text already in the window, and it is not a plan.
     untrusted_at_freeze: int = 0
 
     def allows(self, tool: str) -> bool:
