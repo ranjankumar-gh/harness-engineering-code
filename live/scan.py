@@ -5,7 +5,12 @@
 Scans *.jsonl, *.json and *.md under the given paths (files or directories), skipping binary
 files. Flags `sk-ant-` keys, `Bearer ` tokens, `x-api-key` headers, `"api_key"` and
 `"authorization"` JSON keys with a non-empty value, and the value of INQUEST_ANTHROPIC_API_KEY
-(read once, ignored when shorter than 8 characters). A finding is `path:line: kind`; it never
+(read once, stripped, ignored when shorter than 8 characters).
+Placeholder values (`<...>`, REDACTED, `***`, `...`, empty, under 16 characters or with spaces)
+and prose such as "Bearer authentication" are not findings.
+
+The pattern checks always run. The env-value check works only if the committer's shell exports
+INQUEST_ANTHROPIC_API_KEY (the pre-commit hook inherits that shell's environment). A finding is `path:line: kind`; it never
 contains the secret. For `sk-ant-` keys it may show the first 6 characters and an ellipsis.
 """
 
@@ -20,13 +25,22 @@ from pathlib import Path
 ENV_VAR = "INQUEST_ANTHROPIC_API_KEY"
 SUFFIXES = {".jsonl", ".json", ".md"}
 
+_Q = r"""\\?["']"""  # a quote, optionally backslash-escaped (JSON nested in a string value)
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("sk-ant- key", re.compile(r"sk-ant-[A-Za-z0-9_\-]{8,}")),
-    ("Bearer header", re.compile(r"Bearer\s+[A-Za-z0-9._~+/=\-]{8,}")),
-    ("x-api-key header", re.compile(r"""x-api-key["']?\s*[:=]\s*["']?[^\s"',}]+""", re.I)),
-    ("api_key value", re.compile(r"""["']api_key["']\s*:\s*["'][^"']+["']""", re.I)),
-    ("authorization value", re.compile(r"""["']authorization["']\s*:\s*["'][^"']+["']""", re.I)),
+    ("Bearer header", re.compile(r"Bearer\s+(?P<v>[A-Za-z0-9._~+/=\-]{20,})")),
+    ("x-api-key header", re.compile(rf"x-api-key{_Q}?\s*[:=]\s*{_Q}?(?P<v>[^\s\"',}}\\]+)", re.I)),
+    ("api_key value", re.compile(rf"{_Q}api_key{_Q}\s*:\s*{_Q}(?P<v>[^\"'\\]*)", re.I)),
+    ("authorization value", re.compile(rf"{_Q}authorization{_Q}\s*:\s*{_Q}(?P<v>[^\"'\\]*)", re.I)),
 ]
+_PLACEHOLDER = re.compile(r"^<.*>$|redacted|\*\*\*|\.\.\.", re.I)
+
+
+def _real(kind: str, value: str) -> bool:
+    """True when the captured value looks like a real secret, not a placeholder."""
+    if kind == "Bearer header":
+        return any(c.isdigit() for c in value)
+    return len(value) >= 16 and " " not in value and not _PLACEHOLDER.search(value)
 
 
 def _files(paths: Iterable[Path]) -> Iterator[Path]:
@@ -38,17 +52,23 @@ def _files(paths: Iterable[Path]) -> Iterator[Path]:
 
 
 def scan(paths: Iterable[Path]) -> list[str]:
-    env = os.environ.get(ENV_VAR, "")
+    env = os.environ.get(ENV_VAR, "").strip()
     env = env if len(env) >= 8 else ""
     findings: list[str] = []
-    for f in _files(paths):
+    plist = list(paths)
+    for p in plist:
+        if not p.exists():
+            findings.append(f"{p}: not found")
+    for f in _files(plist):
         raw = f.read_bytes()
         if b"\x00" in raw:
             continue
         for n, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
             for kind, pat in _PATTERNS:
                 for m in pat.finditer(line):
-                    shown = f"{kind} ({m.group()[:6]}…)" if kind == "sk-ant- key" else kind
+                    if "v" in pat.groupindex and not _real(kind, m.group("v")):
+                        continue
+                    shown = f"{kind} ({m.group()[:6]}\u2026)" if kind == "sk-ant- key" else kind
                     findings.append(f"{f}:{n}: {shown}")
             if env and env in line:
                 findings.append(f"{f}:{n}: {ENV_VAR} value")

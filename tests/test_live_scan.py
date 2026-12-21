@@ -45,7 +45,7 @@ def test_clean_records_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
 
 
 def test_bearer_and_headers(tmp_path: Path) -> None:
-    secret = "q" * 30
+    secret = "q1" * 15
     plant(tmp_path, "a.jsonl", f'{{"h": "Bearer {secret}"}}\n')
     plant(tmp_path, "b.json", f'{{"x-api-key": "{secret}"}}\n')
     plant(tmp_path, "c.jsonl", f'{{"api_key": "{secret}", "authorization": "{secret}"}}\n')
@@ -86,3 +86,30 @@ def test_binary_and_other_types_skipped(tmp_path: Path) -> None:
     p.write_bytes(b"\x00\x01" + fake_key().encode())
     plant(tmp_path, "notes.txt", fake_key())
     assert scan([tmp_path / "runs"]) == []
+
+
+def test_missing_path_is_a_finding(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    missing = tmp_path / "nope"
+    assert scan([missing]) == [f"{missing}: not found"]
+    assert main([str(missing)]) == 1
+
+
+def test_placeholders_and_prose_pass(tmp_path: Path) -> None:
+    plant(tmp_path, "a.md", "Bearer authentication is used.\nx-api-key: <your key>\n")
+    plant(tmp_path, "b.jsonl", '{"api_key": "<redacted>", "authorization": "REDACTED"}\n'
+          '{"api_key": "***", "authorization": "..."}\n{"api_key": "", "x-api-key": "<key>"}\n')
+    assert scan([tmp_path / "runs"]) == []
+
+
+def test_escaped_quotes_caught(tmp_path: Path) -> None:
+    secret = "k9" * 12
+    plant(tmp_path, "a.jsonl", json.dumps({"body": json.dumps({"api_key": secret})}) + "\n")
+    findings = scan([tmp_path / "runs"])
+    assert len(findings) == 1 and secret not in findings[0]
+
+
+def test_env_value_is_stripped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    val = "envval-" + "z" * 20
+    monkeypatch.setenv(ENV, f"  {val}\n")
+    plant(tmp_path, "a.jsonl", f'{{"t": "{val}"}}\n')
+    assert len(scan([tmp_path / "runs"])) == 1
