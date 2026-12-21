@@ -34,7 +34,7 @@ def test_cli_run_appends_and_never_overwrites(tmp_path: Path) -> None:
     out = tmp_path / "runs" / "ch01" / "bare.jsonl"
     first = out.read_text(encoding="utf-8")
     assert len(load(out)) == 2
-    assert main(cmd) == 0
+    assert main([*cmd, "--start-repeat", "2"]) == 0
     assert out.read_text(encoding="utf-8").startswith(first)
     assert len(load(out)) == 4
 
@@ -83,3 +83,44 @@ def test_cost_uses_cache_read_price() -> None:
 def test_cost_unknown_model_names_it() -> None:
     with pytest.raises(KeyError, match="gpt-x"):
         cost("gpt-x", 1, 1, 0)
+
+
+def test_second_identical_run_exits_2_and_writes_nothing(tmp_path: Path) -> None:
+    set_cap(tmp_path, 50)
+    cmd = args(tmp_path, "run", "--chapter", "ch01", "--variant", "bare", "--repeats", "2",
+               "--tickets", "T01")
+    assert main(cmd) == 0
+    out = tmp_path / "runs" / "ch01" / "bare.jsonl"
+    before = out.read_text(encoding="utf-8")
+    used = (tmp_path / "budget.yml").read_text(encoding="utf-8")
+    assert main(cmd) == 2
+    assert out.read_text(encoding="utf-8") == before
+    assert (tmp_path / "budget.yml").read_text(encoding="utf-8") == used
+
+
+def test_start_repeat_extends(tmp_path: Path) -> None:
+    set_cap(tmp_path, 50)
+    base = ["run", "--chapter", "ch01", "--variant", "bare", "--tickets", "T01"]
+    assert main(args(tmp_path, *base, "--repeats", "2")) == 0
+    assert main(args(tmp_path, *base, "--repeats", "2", "--start-repeat", "2")) == 0
+    out = tmp_path / "runs" / "ch01" / "bare.jsonl"
+    assert [r.repeat for r in load(out)] == [0, 1, 2, 3]
+
+
+def test_unknown_ticket_exits_2_and_spends_nothing(tmp_path: Path) -> None:
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "run", "--chapter", "ch01", "--variant", "bare",
+                     "--repeats", "1", "--tickets", "T99")) == 2
+    assert "used: {}" in (tmp_path / "budget.yml").read_text(encoding="utf-8")
+
+
+def test_score_raises_on_duplicate_pairs(tmp_path: Path) -> None:
+    from live.noise import noise_report
+    from live.records import append
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "price", "--n", "1")) == 0
+    out = tmp_path / "runs" / "kit" / "price.jsonl"
+    append(out, load(out)[0])  # a copy of the same (ticket, repeat)
+    assert main(["score", str(out)]) == 2
+    with pytest.raises(ValueError, match="duplicate"):
+        noise_report(load(out), load(out)[:1], {}, {})

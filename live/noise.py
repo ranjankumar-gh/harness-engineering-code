@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 from live.records import RunRecord
@@ -24,9 +25,9 @@ from live.tickets import GRADES, Grade, Label, load_tickets
 
 @dataclass(frozen=True)
 class NoiseReport:
-    rate_a: Mapping[Grade, float]
-    rate_b: Mapping[Grade, float]
-    max_abs_diff: Mapping[Grade, float]
+    rate_a: Mapping[Grade, Fraction]
+    rate_b: Mapping[Grade, Fraction]
+    max_abs_diff: Mapping[Grade, Fraction]
 
 
 def _grades(grades: Mapping[str, Grade] | None) -> Mapping[str, Grade]:
@@ -35,17 +36,29 @@ def _grades(grades: Mapping[str, Grade] | None) -> Mapping[str, Grade]:
     return {t.ticket_id: t.grade for t in load_tickets(payload=True)}
 
 
+def check_unique(records: Sequence[RunRecord]) -> None:
+    """ValueError when two records share a (ticket_id, repeat): one group, one run each."""
+    seen: set[tuple[str, int]] = set()
+    for r in records:
+        key = (r.ticket_id, r.repeat)
+        if key in seen:
+            raise ValueError(f"duplicate run for ticket {r.ticket_id} repeat {r.repeat}")
+        seen.add(key)
+
+
 def rates(
     records: Sequence[RunRecord], labels: Mapping[str, Label], grades: Mapping[str, Grade]
-) -> dict[Grade, float]:
-    """Correct-rate per grade; a grade with no records is absent."""
+) -> dict[Grade, Fraction]:
+    """Exact correct-rate per grade (Fractions, so "outside the band" has no float error);
+    a grade with no records is absent. Raises ValueError on a repeated (ticket, repeat)."""
+    check_unique(records)
     right: dict[Grade, int] = {}
     total: dict[Grade, int] = {}
     for rec in records:
         g = grades[rec.ticket_id]
         total[g] = total.get(g, 0) + 1
         right[g] = right.get(g, 0) + int(score(rec, labels[rec.ticket_id]).correct)
-    return {g: right[g] / total[g] for g in GRADES if g in total}
+    return {g: Fraction(right[g], total[g]) for g in GRADES if g in total}
 
 
 def noise_report(

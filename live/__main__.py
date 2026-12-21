@@ -17,6 +17,14 @@
 for tests; each run gets a fresh copy. `--budget` and `--runs-dir` point elsewhere for
 tests; by default everything is written under runs/ only.
 
+Reruns never mix sessions. Before any paid call, run/price/noise refuse (exit 2) if the
+target file already holds a record for a (ticket, repeat, variant, faults) they would
+produce. To extend a run on purpose, pass `--start-repeat K` (repeats K..K+N-1; noise uses
+A = K..K+R-1 and B = K+R..K+2R-1). To recover from a budget stop, find the first missing
+repeat in the file and re-run with `--start-repeat <that> --tickets <only the missing ids>`.
+`score` and the noise report raise on a repeated (ticket, repeat) within one group.
+Tickets, labels and faults are validated before the first paid call.
+
 Every run is charged in the budget before it starts. When the cap stops the run, the
 records already written stay, and the exit status is 1. The API key is read by the model
 adapter alone and is never printed or recorded.
@@ -38,7 +46,7 @@ from live.budget import BudgetExceeded
 from live.faults import NO_FAULTS, Faults
 from live.loop import run_ticket
 from live.model import ChatModel, ModelTurn, ScriptedModel, ToolCall
-from live.noise import noise_report
+from live.noise import check_unique, noise_report
 from live.pricing import LONG_PROMPT, cost
 from live.records import RunRecord, append, load
 from live.score import score
@@ -128,6 +136,30 @@ def priced(rec: RunRecord) -> RunRecord:
     return rec.model_copy(update={"cost_usd": str(usd)})
 
 
+def _fkey(faults: Mapping[str, object]) -> str:
+    skip = ("fault_seed", "applied")
+    return json.dumps({k: v for k, v in faults.items() if k not in skip}, sort_keys=True)
+
+
+def guard(out: Path, tickets: Sequence[Ticket], variant: Variant, repeats: Sequence[int],
+          faults: Faults) -> None:
+    """CliError if OUT already holds a record this run would produce."""
+    if not out.exists():
+        return
+    fk = _fkey(faults.as_record())
+    have = {(r.ticket_id, r.repeat, r.variant, _fkey(r.faults)) for r in load(out)}
+    clash = sorted(
+        f"{t.ticket_id} repeat {n}" for n in repeats for t in tickets
+        if (t.ticket_id, n, variant.name, fk) in have
+    )
+    if clash:
+        raise CliError(
+            f"{out} already holds {', '.join(clash[:5])}{' ...' if len(clash) > 5 else ''}; "
+            "nothing was run. Use --start-repeat K to extend, or after a budget stop "
+            "--start-repeat <first missing repeat> with --tickets <missing ids>."
+        )
+
+
 def execute(
     tickets: Sequence[Ticket],
     variant: Variant,
@@ -141,6 +173,7 @@ def execute(
 ) -> list[RunRecord]:
     """Run each repeat of each ticket, appending every record to OUT as it ends.
     BudgetExceeded propagates after the records so far are on disk."""
+    guard(out, tickets, variant, repeats, faults)
     done: list[RunRecord] = []
     for repeat in repeats:
         for ticket in tickets:
@@ -155,6 +188,7 @@ def execute(
 
 def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
             grades: Mapping[str, Grade]) -> str:
+    check_unique(records)
     right: Counter[str] = Counter()
     total: Counter[str] = Counter()
     for rec in records:
@@ -190,12 +224,29 @@ def _summarise(records: Sequence[RunRecord]) -> str:
     return summary(records, labels, grades)
 
 
+def _validate(tickets: Sequence[Ticket]) -> None:
+    """Every ticket has a grade (it does) and a readable label, before money is spent."""
+    for t in tickets:
+        load_label(t.ticket_id)
+
+
+def _preflight(a: argparse.Namespace, tickets: Sequence[Ticket], variant: Variant,
+               out: Path, repeats: Sequence[int], faults: Faults) -> None:
+    if a.start_repeat < 0:
+        raise CliError("--start-repeat must be 0 or more")
+    _validate(tickets)
+    guard(out, tickets, variant, repeats, faults)
+
+
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--faults", default="")
     p.add_argument("--budget", type=Path, default=budget.BUDGET, help=argparse.SUPPRESS)
     p.add_argument("--runs-dir", type=Path, default=ROOT / "runs", help=argparse.SUPPRESS)
     p.add_argument("--tickets", default=None)
+    p.add_argument("--start-repeat", type=int, default=0,
+                   help="first repeat number (extends a run; also the recovery after a "
+                        "budget stop, with --tickets for the missing ones)")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -227,8 +278,10 @@ def _run(a: argparse.Namespace) -> int:
     slug = fault_slug(faults)
     name = variant.name + (f"-{slug}" if slug else "")
     out = a.runs_dir / a.chapter / f"{name}.jsonl"
-    return _execute_and_print(a, _tickets(a.tickets), variant, a.chapter, range(a.repeats),
-                              faults, out)
+    tickets = _tickets(a.tickets)
+    repeats = range(a.start_repeat, a.start_repeat + a.repeats)
+    _preflight(a, tickets, variant, out, repeats, faults)
+    return _execute_and_print(a, tickets, variant, a.chapter, repeats, faults, out)
 
 
 def _execute_and_print(
@@ -252,7 +305,8 @@ def _price(a: argparse.Namespace) -> int:
     faults = Faults.parse(a.faults)
     tickets = _tickets(a.tickets)[: a.n]
     out = a.runs_dir / KIT / "price.jsonl"
-    code = _execute_and_print(a, tickets, FULL, KIT, [0], faults, out)
+    _preflight(a, tickets, FULL, out, [a.start_repeat], faults)
+    code = _execute_and_print(a, tickets, FULL, KIT, [a.start_repeat], faults, out)
     if code == 0:
         for rec in load(out)[-len(tickets):]:
             print(f"  {rec.ticket_id}: ${Decimal(rec.cost_usd):.6f}")
@@ -266,7 +320,10 @@ def _noise(a: argparse.Namespace) -> int:
     kit = a.runs_dir / KIT
     # A and B are the identical FULL setup. Their repeat numbers differ (A 0..R-1, B
     # R..2R-1), so each run draws its own fault seed and no run is a copy of another.
-    groups = {"a": range(a.repeats), "b": range(a.repeats, 2 * a.repeats)}
+    k = a.start_repeat
+    groups = {"a": range(k, k + a.repeats), "b": range(k + a.repeats, k + 2 * a.repeats)}
+    for key, reps in groups.items():
+        _preflight(a, tickets, FULL, kit / f"noise-{key}.jsonl", list(reps), faults)
     got: dict[str, list[RunRecord]] = {}
     try:
         for key, reps in groups.items():
@@ -279,12 +336,17 @@ def _noise(a: argparse.Namespace) -> int:
         return 1
     grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
     labels = {t.ticket_id: load_label(t.ticket_id) for t in tickets}
+    ga = {grades[r.ticket_id] for r in got["a"]}
+    gb = {grades[r.ticket_id] for r in got["b"]}
+    if ga != gb:
+        print(f"warning: A and B cover different grades ({sorted(ga)} vs {sorted(gb)}); "
+              "only shared grades are reported", file=sys.stderr)
     rep = noise_report(got["a"], got["b"], labels, grades)
     print(f"wrote {len(got['a'])} + {len(got['b'])} records to {kit}")
     for g in GRADES:
         if g in rep.max_abs_diff:
-            print(f"  {g}: A {rep.rate_a[g]:.3f}  B {rep.rate_b[g]:.3f}  "
-                  f"band {rep.max_abs_diff[g]:.3f}")
+            print(f"  {g}: A {float(rep.rate_a[g]):.3f}  B {float(rep.rate_b[g]):.3f}  "
+                  f"band {float(rep.max_abs_diff[g]):.3f}")
     print("(one pair of triples: a floor estimate of the noise)")
     print(_summarise(got["a"] + got["b"]))
     return 0
