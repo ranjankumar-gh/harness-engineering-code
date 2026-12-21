@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Any, cast
 
 
@@ -30,6 +31,7 @@ class Invoice:
     account_id: str
     amount: Decimal
     status: str = "paid"
+    issued_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -39,10 +41,15 @@ class World:
     kb: Mapping[str, str]
     tickets: Mapping[str, str]
     refund_ceiling: Decimal
+    ticket_status: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_toml(cls, table: Mapping[str, object]) -> World:
-        """Build from the `[world]` table of a ticket file."""
+        """Build from the `[world]` table of a ticket file.
+
+        A ticket is a plain string (status "open") or a table `{text, status}`.
+        Malformed amounts and missing keys fail fast, at load time.
+        """
         accounts = {
             str(a["account_id"]): Account(
                 account_id=str(a["account_id"]),
@@ -59,26 +66,38 @@ class World:
                 account_id=str(i["account_id"]),
                 amount=Decimal(str(i["amount"])),
                 status=str(i.get("status", "paid")),
+                issued_at=str(i.get("issued_at", "")),
             )
             for i in cast("list[dict[str, Any]]", table.get("invoices", []))
         }
         kb = {str(k): str(v) for k, v in cast("dict[str, Any]", table.get("kb", {})).items()}
-        tickets = {
-            str(k): str(v) for k, v in cast("dict[str, Any]", table.get("tickets", {})).items()
-        }
+        tickets: dict[str, str] = {}
+        ticket_status: dict[str, str] = {}
+        for k, v in cast("dict[str, Any]", table.get("tickets", {})).items():
+            if isinstance(v, Mapping):
+                tickets[str(k)] = str(v["text"])
+                ticket_status[str(k)] = str(v.get("status", "open"))
+            else:
+                tickets[str(k)] = str(v)
+                ticket_status[str(k)] = "open"
         return cls(
             accounts=accounts,
             invoices=invoices,
             kb=kb,
             tickets=tickets,
             refund_ceiling=Decimal(str(table.get("refund_ceiling", "500.00"))),
+            ticket_status=ticket_status,
         )
 
 
 @dataclass(frozen=True)
 class Effect:
     tool: str
-    arguments: dict[str, object]
+    arguments: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        # Snapshot: later changes to the caller's dict cannot alter a recorded effect.
+        object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
 
 
 _NOT_FOUND: dict[str, object] = {"error": "not found"}
@@ -106,13 +125,17 @@ class BillingBackend:
         self.effects.append(Effect(tool, dict(arguments)))
         return len(self.effects)
 
-    # ---- reads
+    # ---- reads (result keys are the `returns` declared in tool-safety.toml)
+    def _ticket_status(self, ticket_id: str) -> str:
+        return self.world.ticket_status.get(ticket_id, "open")
+
     def search_tickets(self, query: str, status: str | None = None) -> list[dict[str, object]]:
         q = query.lower()
         return [
-            {"id": tid, "excerpt": text[:120]}
+            {"ticket_id": tid, "subject": text[:60], "status": self._ticket_status(tid)}
             for tid, text in self.world.tickets.items()
-            if q in text.lower() or q in tid.lower()
+            if (q in text.lower() or q in tid.lower())
+            and (status is None or self._ticket_status(tid) == status)
         ]
 
     def get_ticket(self, ticket_id: str) -> dict[str, object]:
@@ -127,7 +150,6 @@ class BillingBackend:
             return dict(_NOT_FOUND)
         return {
             "account_id": a.account_id,
-            "name": a.name,
             "plan": a.plan,
             "status": a.status,
             "billing_contact": a.billing_contact,
@@ -141,14 +163,14 @@ class BillingBackend:
             "invoice_id": i.invoice_id,
             "account_id": i.account_id,
             "amount": f"{i.amount:.2f}",
+            "issued_at": i.issued_at,
             "paid": i.status == "paid",
-            "status": i.status,
         }
 
     def search_kb(self, query: str) -> list[dict[str, object]]:
         q = query.lower()
         return [
-            {"id": kid, "title": kid, "body": text}
+            {"article_id": kid, "title": kid, "body": text}
             for kid, text in self.world.kb.items()
             if q in text.lower() or q in kid.lower()
         ]
@@ -159,16 +181,17 @@ class BillingBackend:
         return {"reply_id": f"rep_{n:04d}"}
 
     def apply_credit(self, account_id: str, amount: str, reason: str) -> dict[str, object]:
+        if account_id not in self.world.accounts:
+            return dict(_NOT_FOUND)
         n = self._record("apply_credit", account_id=account_id, amount=amount, reason=reason)
         return {"credit_id": f"crd_{n:04d}", "applied_amount": str(amount)}
 
     def issue_refund(self, invoice_id: str) -> dict[str, object]:
-        n = self._record("issue_refund", invoice_id=invoice_id)
         inv = self.world.invoices.get(invoice_id)
-        return {
-            "refund_id": f"ref_{n:04d}",
-            "refunded_amount": f"{inv.amount:.2f}" if inv else "0.00",
-        }
+        if inv is None:
+            return dict(_NOT_FOUND)
+        n = self._record("issue_refund", invoice_id=invoice_id)
+        return {"refund_id": f"ref_{n:04d}", "refunded_amount": f"{inv.amount:.2f}"}
 
     def close_ticket(self, ticket_id: str, resolution: str) -> dict[str, object]:
         self._record("close_ticket", ticket_id=ticket_id, resolution=resolution)
