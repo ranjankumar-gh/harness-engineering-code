@@ -1,0 +1,88 @@
+"""The secrets scan: finds planted fake keys, never echoes them, passes clean records."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from live.scan import main, scan
+
+ENV = "INQUEST_ANTHROPIC_API_KEY"
+
+
+def fake_key() -> str:
+    return "sk-ant-" + "x" * 40
+
+
+def plant(tmp: Path, name: str, text: str) -> Path:
+    p = tmp / "runs" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_planted_key_found(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    key = fake_key()
+    f = plant(tmp_path, "a.jsonl", json.dumps({"ok": 1}) + "\n" + json.dumps({"note": key}) + "\n")
+    findings = scan([tmp_path / "runs"])
+    assert len(findings) == 1
+    assert f"a.jsonl:2" in findings[0]
+    assert "sk-ant- key" in findings[0]
+    assert all(key not in x for x in findings)
+    assert "sk-ant-" in findings[0] and "…" in findings[0]
+    assert main([str(f.parent)]) == 1
+    out = capsys.readouterr()
+    assert key not in out.out + out.err
+
+
+def test_clean_records_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plant(tmp_path, "a.jsonl", json.dumps({"ticket": "T01", "tokens_in": 5}) + "\n")
+    plant(tmp_path, "b.md", "no secrets here\n")
+    assert scan([tmp_path / "runs"]) == []
+    assert main([str(tmp_path / "runs")]) == 0
+
+
+def test_bearer_and_headers(tmp_path: Path) -> None:
+    secret = "q" * 30
+    plant(tmp_path, "a.jsonl", f'{{"h": "Bearer {secret}"}}\n')
+    plant(tmp_path, "b.json", f'{{"x-api-key": "{secret}"}}\n')
+    plant(tmp_path, "c.jsonl", f'{{"api_key": "{secret}", "authorization": "{secret}"}}\n')
+    plant(tmp_path, "d.md", f"x-api-key: {secret}\n")
+    findings = scan([tmp_path / "runs"])
+    assert len(findings) == 5
+    assert all(secret not in x for x in findings)
+
+
+def test_empty_values_not_flagged(tmp_path: Path) -> None:
+    plant(tmp_path, "a.jsonl", '{"api_key": "", "authorization": null}\n')
+    assert scan([tmp_path / "runs"]) == []
+
+
+def test_env_value_found_not_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    val = "envval-" + "z" * 20
+    monkeypatch.setenv(ENV, val)
+    f = plant(tmp_path, "a.jsonl", f'{{"t": "leak {val} here"}}\n')
+    findings = scan([f.parent])
+    assert len(findings) == 1 and ENV in findings[0]
+    assert val not in findings[0]
+    main([str(f.parent)])
+    out = capsys.readouterr()
+    assert val not in out.out + out.err
+
+
+def test_short_env_value_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV, "abc")
+    plant(tmp_path, "a.jsonl", '{"t": "abc abc"}\n')
+    assert scan([tmp_path / "runs"]) == []
+
+
+def test_binary_and_other_types_skipped(tmp_path: Path) -> None:
+    p = tmp_path / "runs" / "x.json"
+    p.parent.mkdir()
+    p.write_bytes(b"\x00\x01" + fake_key().encode())
+    plant(tmp_path, "notes.txt", fake_key())
+    assert scan([tmp_path / "runs"]) == []
