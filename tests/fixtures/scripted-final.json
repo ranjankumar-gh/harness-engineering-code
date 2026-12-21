@@ -1,0 +1,2 @@
+{"turns": [{"text": "{\"action\": \"reply_only\", \"amount\": null, \"invoice_id\": null, \"reply\": \"Done.\"}",
+            "tokens_in": 1000, "tokens_out": 100, "cached_in": 400, "cache_write_in": 200}]}

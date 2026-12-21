@@ -211,6 +211,7 @@ class _Tally:
     tokens_out: int = 0
     cached_in: int = 0
     cache_write_in: int = 0
+    max_prompt_in: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
@@ -232,6 +233,7 @@ class _Tally:
         self.tokens_out += turn.tokens_out
         self.cached_in += turn.cached_in
         self.cache_write_in += turn.cache_write_in
+        self.max_prompt_in = max(self.max_prompt_in, turn.tokens_in)
         if self.state is not None:
             # The harness's own bounds count model calls (Chapter 13), so they are paid
             # into the run's journal like any other spend.
@@ -380,7 +382,7 @@ def run_ticket(
             repair_rung=repair_rung, repair_calls=repair_calls,
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
             cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
-            cost_usd="0", faults=fault_record(),
+            max_prompt_in=tally.max_prompt_in, cost_usd="0", faults=fault_record(),
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:

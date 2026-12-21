@@ -60,6 +60,10 @@ class RunRecord(BaseModel):
     tokens_out: int
     cached_in: int
     cache_write_in: int = 0
+    #: The largest single call's total input (uncached + cache reads + writes). Above
+    #: 100_000 the call was priced at the long-prompt tier, which `pricing.cost` does not
+    #: apply: such a record's cost needs re-pricing. 0 for records that predate the field.
+    max_prompt_in: int = 0
     cost_usd: str
     faults: dict[str, Any]
 

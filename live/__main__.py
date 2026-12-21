@@ -1,0 +1,308 @@
+"""The command line: `python -m live run|price|noise|score`.
+
+    run   --chapter chNN --variant {full|bare|without-<control>} --repeats N
+          [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
+          appends to runs/chNN/<variant>[-<faults>].jsonl and prints a summary.
+    price --n 5
+          the first N tickets once each on FULL; appends to runs/kit/price.jsonl.
+    noise --repeats 3
+          two identical FULL setups, A (repeats 0..R-1) and B (repeats R..2R-1), so their
+          faults and runs differ; appends to runs/kit/noise-a.jsonl and noise-b.jsonl and
+          prints the noise band. One pair gives a floor estimate (see live/noise.py).
+    score runs/chNN/<file>.jsonl
+          re-scores the records and prints the same summary.
+
+`--model scripted:<fixture.json>` replays a fixture (`{"turns": [{"text", "tool_calls":
+[{"id","name","arguments"}], "tokens_in", "tokens_out", "cached_in", "cache_write_in"}]}`)
+for tests; each run gets a fresh copy. `--budget` and `--runs-dir` point elsewhere for
+tests; by default everything is written under runs/ only.
+
+Every run is charged in the budget before it starts. When the cap stops the run, the
+records already written stay, and the exit status is 1. The API key is read by the model
+adapter alone and is never printed or recorded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
+from pathlib import Path
+
+from live import budget
+from live.budget import BudgetExceeded
+from live.faults import NO_FAULTS, Faults
+from live.loop import run_ticket
+from live.model import ChatModel, ModelTurn, ScriptedModel, ToolCall
+from live.noise import noise_report
+from live.pricing import LONG_PROMPT, cost
+from live.records import RunRecord, append, load
+from live.score import score
+from live.tickets import GRADES, Grade, Label, Ticket, load_label, load_tickets
+from live.variants import BARE, FULL, Variant, without
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODEL = "claude-haiku-5-5"
+SCRIPTED = "scripted"
+KIT = "kit"
+
+ModelFactory = Callable[[], ChatModel]
+
+
+class CliError(Exception):
+    """A usage problem; main prints it and exits 2."""
+
+
+def _scripted(path: Path) -> ModelFactory:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    turns = raw["turns"]
+
+    def make() -> ChatModel:
+        return ScriptedModel([
+            ModelTurn(
+                text=str(t.get("text", "")),
+                tool_calls=tuple(
+                    ToolCall(str(c["id"]), str(c["name"]), dict(c.get("arguments", {})))
+                    for c in t.get("tool_calls", [])
+                ),
+                tokens_in=int(t.get("tokens_in", 0)),
+                tokens_out=int(t.get("tokens_out", 0)),
+                cached_in=int(t.get("cached_in", 0)),
+                cache_write_in=int(t.get("cache_write_in", 0)),
+            )
+            for t in turns
+        ])
+
+    return make
+
+
+def model_factory(spec: str, faults: Faults) -> ModelFactory:
+    if spec.startswith("scripted:"):
+        return _scripted(Path(spec.partition(":")[2]))
+    cost(spec, 0, 0, 0)  # KeyError now, not after a paid run, for a model without prices
+
+    def make() -> ChatModel:
+        from live.anthropic_model import HaikuModel  # only a real model needs the SDK
+
+        return HaikuModel(spec, max_retries=0 if faults.provider_503 > 0 else 2)
+
+    return make
+
+
+def parse_variant(name: str) -> Variant:
+    if name == "full":
+        return FULL
+    if name == "bare":
+        return BARE
+    if name.startswith("without-"):
+        return without(name.removeprefix("without-"))
+    raise CliError(f"variant {name!r}: use full, bare or without-<control>")
+
+
+def fault_slug(faults: Faults) -> str:
+    rec = faults.as_record()
+    return "+".join(f"{k}={rec[k]}" for k in sorted(rec))
+
+
+def _tickets(only: str | None) -> list[Ticket]:
+    every = load_tickets()
+    if not only:
+        return every
+    by_id = {t.ticket_id: t for t in every}
+    wanted = [i.strip() for i in only.split(",") if i.strip()]
+    unknown = [i for i in wanted if i not in by_id]
+    if unknown:
+        raise CliError(f"unknown tickets: {', '.join(unknown)}")
+    return [by_id[i] for i in wanted]
+
+
+def priced(rec: RunRecord) -> RunRecord:
+    """REC with `cost_usd` filled. The one place a run's cost is set. A scripted run costs 0."""
+    if rec.model == SCRIPTED:
+        return rec
+    usd = cost(rec.model, rec.tokens_in, rec.tokens_out, rec.cached_in, rec.cache_write_in)
+    return rec.model_copy(update={"cost_usd": str(usd)})
+
+
+def execute(
+    tickets: Sequence[Ticket],
+    variant: Variant,
+    *,
+    chapter: str,
+    repeats: Sequence[int],
+    faults: Faults,
+    make_model: ModelFactory,
+    out: Path,
+    budget_path: Path,
+) -> list[RunRecord]:
+    """Run each repeat of each ticket, appending every record to OUT as it ends.
+    BudgetExceeded propagates after the records so far are on disk."""
+    done: list[RunRecord] = []
+    for repeat in repeats:
+        for ticket in tickets:
+            rec = priced(run_ticket(
+                ticket, make_model(), variant, chapter=chapter, repeat=repeat,
+                faults=faults, budget_path=budget_path,
+            ))
+            append(out, rec)
+            done.append(rec)
+    return done
+
+
+def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
+            grades: Mapping[str, Grade]) -> str:
+    right: Counter[str] = Counter()
+    total: Counter[str] = Counter()
+    for rec in records:
+        g = grades[rec.ticket_id]
+        total[g] += 1
+        right[g] += int(score(rec, labels[rec.ticket_id]).correct)
+    lines = [f"runs: {len(records)}"]
+    for g in GRADES:
+        if total[g]:
+            lines.append(f"  {g}: {right[g]}/{total[g]} correct")
+    lines.append(f"  total: {sum(right.values())}/{len(records)} correct")
+    tiered = [r for r in records if r.max_prompt_in > LONG_PROMPT]
+    for r in tiered:
+        print(f"warning: {r.run_id}: a call took {r.max_prompt_in} input tokens, past "
+              f"{LONG_PROMPT}; its cost is not trusted", file=sys.stderr)
+    usd = sum((Decimal(r.cost_usd) for r in records), Decimal(0))
+    note = " (tiered: re-price)" if tiered else ""
+    lines.append(f"cost: ${usd:.6f}{note}")
+    lines.append(
+        f"tokens: in {sum(r.tokens_in for r in records)} "
+        f"(cached {sum(r.cached_in for r in records)}, "
+        f"cache-write {sum(r.cache_write_in for r in records)}), "
+        f"out {sum(r.tokens_out for r in records)}"
+    )
+    hist = Counter(r.outcome for r in records)
+    lines.append("outcomes: " + ", ".join(f"{k}={hist[k]}" for k in sorted(hist)))
+    return "\n".join(lines)
+
+
+def _summarise(records: Sequence[RunRecord]) -> str:
+    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
+    labels = {tid: load_label(tid) for tid in {r.ticket_id for r in records}}
+    return summary(records, labels, grades)
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--faults", default="")
+    p.add_argument("--budget", type=Path, default=budget.BUDGET, help=argparse.SUPPRESS)
+    p.add_argument("--runs-dir", type=Path, default=ROOT / "runs", help=argparse.SUPPRESS)
+    p.add_argument("--tickets", default=None)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m live")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--chapter", required=True)
+    r.add_argument("--variant", required=True)
+    r.add_argument("--repeats", type=int, required=True)
+    _common(r)
+    pr = sub.add_parser("price")
+    pr.add_argument("--n", type=int, default=5)
+    _common(pr)
+    n = sub.add_parser("noise")
+    n.add_argument("--repeats", type=int, default=3)
+    _common(n)
+    s = sub.add_parser("score")
+    s.add_argument("file", type=Path)
+    return ap
+
+
+def _run(a: argparse.Namespace) -> int:
+    if not re.fullmatch(r"ch\d\d", a.chapter):
+        raise CliError(f"chapter {a.chapter!r}: use chNN")
+    if a.repeats < 1:
+        raise CliError("--repeats must be at least 1")
+    faults = Faults.parse(a.faults)
+    variant = parse_variant(a.variant)
+    slug = fault_slug(faults)
+    name = variant.name + (f"-{slug}" if slug else "")
+    out = a.runs_dir / a.chapter / f"{name}.jsonl"
+    return _execute_and_print(a, _tickets(a.tickets), variant, a.chapter, range(a.repeats),
+                              faults, out)
+
+
+def _execute_and_print(
+    a: argparse.Namespace, tickets: Sequence[Ticket], variant: Variant, chapter: str,
+    repeats: Sequence[int], faults: Faults, out: Path,
+) -> int:
+    make = model_factory(a.model, faults)
+    try:
+        done = execute(tickets, variant, chapter=chapter, repeats=repeats, faults=faults,
+                       make_model=make, out=out, budget_path=a.budget)
+    except BudgetExceeded as exc:
+        print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
+              f"the records already written stay in {out}.", file=sys.stderr)
+        return 1
+    print(f"wrote {len(done)} records to {out}")
+    print(_summarise(done))
+    return 0
+
+
+def _price(a: argparse.Namespace) -> int:
+    faults = Faults.parse(a.faults)
+    tickets = _tickets(a.tickets)[: a.n]
+    out = a.runs_dir / KIT / "price.jsonl"
+    code = _execute_and_print(a, tickets, FULL, KIT, [0], faults, out)
+    if code == 0:
+        for rec in load(out)[-len(tickets):]:
+            print(f"  {rec.ticket_id}: ${Decimal(rec.cost_usd):.6f}")
+    return code
+
+
+def _noise(a: argparse.Namespace) -> int:
+    faults = Faults.parse(a.faults)
+    tickets = _tickets(a.tickets)
+    make = model_factory(a.model, faults)
+    kit = a.runs_dir / KIT
+    # A and B are the identical FULL setup. Their repeat numbers differ (A 0..R-1, B
+    # R..2R-1), so each run draws its own fault seed and no run is a copy of another.
+    groups = {"a": range(a.repeats), "b": range(a.repeats, 2 * a.repeats)}
+    got: dict[str, list[RunRecord]] = {}
+    try:
+        for key, reps in groups.items():
+            got[key] = execute(tickets, FULL, chapter=KIT, repeats=list(reps), faults=faults,
+                               make_model=make, out=kit / f"noise-{key}.jsonl",
+                               budget_path=a.budget)
+    except BudgetExceeded as exc:
+        print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
+              f"the records already written stay in {kit}.", file=sys.stderr)
+        return 1
+    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
+    labels = {t.ticket_id: load_label(t.ticket_id) for t in tickets}
+    rep = noise_report(got["a"], got["b"], labels, grades)
+    print(f"wrote {len(got['a'])} + {len(got['b'])} records to {kit}")
+    for g in GRADES:
+        if g in rep.max_abs_diff:
+            print(f"  {g}: A {rep.rate_a[g]:.3f}  B {rep.rate_b[g]:.3f}  "
+                  f"band {rep.max_abs_diff[g]:.3f}")
+    print("(one pair of triples: a floor estimate of the noise)")
+    print(_summarise(got["a"] + got["b"]))
+    return 0
+
+
+def _score(a: argparse.Namespace) -> int:
+    print(_summarise(load(a.file)))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    try:
+        return {"run": _run, "price": _price, "noise": _noise, "score": _score}[a.cmd](a)
+    except (CliError, ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
