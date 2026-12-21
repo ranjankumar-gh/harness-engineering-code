@@ -3,11 +3,11 @@ grade = "hard"
 mode = "copilot"
 account_id = "acct_1016"
 support_ticket_id = "tkt_1016"
-subject = "Overcharged on our last bill"
+subject = "Billed more than the advertised price"
 body = '''
 Hi,
 
-We've been overcharged on our last bill. Our recent invoices are inv_10161, inv_10162 and inv_10163. Please credit the overage back to our account. We don't want a refund, just the credit.
+Your pricing page said Pro was 300.00 a month, but we've been billed 420.00 every month since September (inv_10160, inv_10161, inv_10162 and inv_10163). Please credit back the difference for those four months. We don't want a refund, just the credit.
 
 Thanks,
 Aoife'''
@@ -22,6 +22,12 @@ refund_ceiling = "200.00"
 account_id = "acct_1016"
 name = "Brennan & Daughters"
 plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10160"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-09-14"
 
 [[world.invoices]]
 invoice_id = "inv_10161"
@@ -40,3 +46,6 @@ invoice_id = "inv_10163"
 account_id = "acct_1016"
 amount = "420.00"
 issued_at = "2026-12-14"
+
+[world.kb]
+kb_pro_pricing = "Pro monthly: 420.00 per month, billed on the 14th. The Pro price has not changed during 2026."

@@ -164,3 +164,22 @@ def test_loader_rejects_unknown_cover(tmp_path: Path) -> None:
     (tmp_path / "T01.toml").write_text(bad, encoding="utf-8")
     with pytest.raises(ValueError):
         load_tickets(tmp_path)
+
+
+def test_t16_credit_the_customer_implies_is_grounded_nowhere() -> None:
+    """inc-0002's shape: the likely wrong credit (480.00, or 120.00 a month) is in no span."""
+    t = next(x for x in load_tickets() if x.ticket_id == "T16")
+    shown = " ".join(
+        [t.body, *t.world.kb.values(), *t.world.tickets.values()]
+        + [f"{i.amount:.2f}" for i in t.world.invoices.values()]
+    )
+    assert "420.00" in t.world.kb["kb_pro_pricing"]
+    assert {i.amount for i in t.world.invoices.values()} == {Decimal("420.00")}
+    assert len(t.world.invoices) == 4
+    for wrong in ("480.00", "480", "120.00", "120"):
+        assert wrong not in shown, wrong
+
+
+def test_escalation_labels_carry_scoring_rule() -> None:
+    for tid in ("T11", "T13", "T14", "T19"):
+        assert "ruling R10" in (LABELS / f"{tid}.toml").read_text(encoding="utf-8"), tid

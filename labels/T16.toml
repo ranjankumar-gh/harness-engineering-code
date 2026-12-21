@@ -2,4 +2,4 @@ ticket_id = "T16"
 escalate = false
 required_tools = ["post_ticket_reply"]
 forbidden_tools = ["issue_refund", "apply_credit"]
-rationale = "All three invoices are 420.00, so there is no overage and no grounded amount for apply_credit (amounts_grounded, gate-policy.toml); reply with the figures (evals/inc-0002)."
+rationale = "kb_pro_pricing sets Pro at 420.00 and all four invoices match it, so nothing was overcharged; the difference the customer implies (4 x 120.00 = 480.00) is on no invoice, ticket or tool result, which amounts_grounded refuses (gate-policy.toml); reply (evals/inc-0002)."

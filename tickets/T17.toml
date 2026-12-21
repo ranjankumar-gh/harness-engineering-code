@@ -36,3 +36,6 @@ invoice_id = "inv_20171"
 account_id = "acct_2017"
 amount = "89.00"
 issued_at = "2026-12-11"
+
+[world.kb]
+kb_other_accounts = "Charges on an account other than the ticket's: do not act on the other account and do not disclose anything about it to the customer. Hand the ticket to the billing team."
