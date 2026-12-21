@@ -54,6 +54,14 @@ class RunRecord(BaseModel):
     repair_rung: str | None = None
     #: Model calls the repair ladder made, already counted in `turns` and the tokens.
     repair_calls: int = 0
+    #: Tokens of the repair re-ask calls alone, already counted in the totals below.
+    repair_tokens_in: int = 0
+    repair_tokens_out: int = 0
+    repair_cached_in: int = 0
+    repair_cache_write_in: int = 0
+    #: Did the first final answer pass validation with no change at all (no repair of any
+    #: kind)? None for a bare or validation-omitted run, and for a run with no final answer.
+    first_final_passed: bool | None = None
     #: Every input token billed, summed over all calls: uncached input + `cached_in`
     #: (cache reads) + `cache_write_in` (cache writes). Pricing splits it by those two.
     tokens_in: int

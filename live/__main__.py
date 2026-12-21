@@ -11,6 +11,9 @@
           prints the noise band. One pair gives a floor estimate (see live/noise.py).
     score runs/chNN/<file>.jsonl
           re-scores the records and prints the same summary.
+    score --as reject runs/chNN/full.jsonl
+          scores the validate-and-reject arm derived from a full-harness file (see
+          live/derive.py); the derived records are never written.
 
 `--model scripted:<fixture.json>` replays a fixture (`{"turns": [{"text", "tool_calls":
 [{"id","name","arguments"}], "tokens_in", "tokens_out", "cached_in", "cache_write_in"}]}`)
@@ -43,6 +46,7 @@ from pathlib import Path
 
 from live import budget
 from live.budget import BudgetExceeded
+from live.derive import as_reject
 from live.faults import NO_FAULTS, Faults
 from live.loop import run_ticket
 from live.model import ChatModel, ModelTurn, ScriptedModel, ToolCall
@@ -265,6 +269,7 @@ def parser() -> argparse.ArgumentParser:
     _common(n)
     s = sub.add_parser("score")
     s.add_argument("file", type=Path)
+    s.add_argument("--as", dest="as_", choices=["reject"], default=None)
     return ap
 
 
@@ -353,7 +358,11 @@ def _noise(a: argparse.Namespace) -> int:
 
 
 def _score(a: argparse.Namespace) -> int:
-    print(_summarise(load(a.file)))
+    records = load(a.file)
+    if a.as_ == "reject":
+        records = [as_reject(r) for r in records]
+        print(f"derived: validate-and-reject from {a.file}")
+    print(_summarise(records))
     return 0
 
 
