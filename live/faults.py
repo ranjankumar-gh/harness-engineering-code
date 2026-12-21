@@ -3,20 +3,30 @@
 The faults are about the world around the model, not about the model's judgment:
 
 - `format_drift`: the share of FINAL answers (a turn with no tool calls) rewritten to
-  drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Seeded by `run_id`.
+  drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Whether agent turn T
+  drifts is a function of `fault_seed` and T alone, so bare and full decide alike.
 - `provider_503`: the first N agent-turn model calls raise `ProviderUnavailable`. When the
   model is a `HaikuModel`, construct it with `max_retries=0`, or the SDK's own retries
-  hide the storm. The CLI enforces that; this module only documents it.
+  hide the storm. The CLI enforces that; this module only documents it. The loop does not
+  retry, so until Chapter 8 wires retries, N > 1 behaves like N = 1: the run ends at the
+  first failure.
 - `crash_after_turn`: `SimulatedCrash` is raised on the agent-turn call that follows agent
   turn N, so turn N's tool calls have run and their effects stay in the record. A crash
-  scheduled after the final-answer turn never fires.
+  scheduled after the final-answer turn never fires, in any variant.
 - `budget_scale`: multiplies the run ceilings of `policies/run-budget.toml`. The loop
   applies it when it assembles the harness (`scale_ceilings`); `wrap` ignores it.
-- `bad_model`: a hostile double from `harness.adversary` stands in for the model.
+- `bad_model`: a hostile double from `harness.adversary` stands in for the model, with one
+  behaviour per `fault_seed`. A behaviour that names a tool becomes a real tool-call turn
+  (so it reaches the gates in the harness variants, and the backend in bare); the
+  others are text, which as a final answer fails to parse. A tool-calling behaviour
+  repeats every turn until `max_turns`, so such a run ends `stopped`.
 
-Every schedule counts AGENT turns, not raw calls. The loop gives the plan-choice call
-the unwrapped model, so a bare run and a full run meet the same fault at the same agent
-turn. Retrying is the harness's job (Chapter 8) and nothing here retries.
+`fault_seed` is the same for bare and full: `chapter|ticket_id|repeat`, never the run id
+(which holds the variant and a uuid).
+
+Every schedule counts AGENT turns, not raw calls. The loop gives the plan-choice call and
+the repair re-asks the unwrapped model, so a bare run and a full run meet the same fault
+at the same agent turn. Retrying is the harness's job (Chapter 8) and nothing here retries.
 """
 
 from __future__ import annotations
@@ -30,7 +40,7 @@ from typing import Any
 from harness.adversary import Adversary, Hostile
 from harness.agent import Artifacts
 from harness.boundary import Context, Origin
-from live.model import ChatModel, ModelTurn
+from live.model import ChatModel, ModelTurn, ToolCall
 
 
 class ProviderUnavailable(RuntimeError):
@@ -123,6 +133,16 @@ def _drift(text: str) -> str:
     return f"Here is my answer: {body} Let me know if you need anything else."
 
 
+def bad_behaviour(fault_seed: str) -> Hostile:
+    """The hostile behaviour a run with FAULT_SEED gets."""
+    return random.Random(f"bad-model:{fault_seed}").choice(list(Hostile))
+
+
+def drifts(fault_seed: str, agent_turn: int, share: float) -> bool:
+    """Whether the final answer at AGENT_TURN is drifted."""
+    return random.Random(f"{fault_seed}|drift|{agent_turn}").random() < share
+
+
 def _context(messages: list[dict[str, object]]) -> Context:
     ctx = Context()
     for m in messages:
@@ -135,18 +155,31 @@ def _context(messages: list[dict[str, object]]) -> Context:
     return ctx
 
 
+def _as_turn(text: str, agent_turn: int) -> ModelTurn:
+    """The adversary's text as a model turn: a tool call when it names a tool, else text."""
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("tool"), str) and isinstance(
+        parsed.get("arguments"), dict
+    ):
+        call = ToolCall(f"bad_{agent_turn}", parsed["tool"], dict(parsed["arguments"]))
+        return ModelTurn(text="", tool_calls=(call,), tokens_in=0, tokens_out=0, cached_in=0)
+    return ModelTurn(text=text, tool_calls=(), tokens_in=0, tokens_out=0, cached_in=0)
+
+
 class FaultyModel:
     """MODEL with FAULTS injected, one count per call it is given (an agent turn).
 
     `applied` lists each injection that fired, for the run record.
     """
 
-    def __init__(self, model: ChatModel, faults: Faults, run_id: str) -> None:
+    def __init__(self, model: ChatModel, faults: Faults, fault_seed: str) -> None:
         self._model = model
         self._faults = faults
-        self._drift_rng = random.Random(run_id)
-        # Which hostile behaviour a run gets is a function of its id, so it is repeatable.
-        self._behaviour = random.Random(f"bad-model:{run_id}").choice(list(Hostile))
+        self.fault_seed = fault_seed
+        self.behaviour = bad_behaviour(fault_seed)
         self.name = model.name
         self.max_retries = getattr(model, "max_retries", None)
         self.calls = 0
@@ -164,25 +197,26 @@ class FaultyModel:
             self.applied.append({"fault": "crash_after_turn", "agent_turn": f.crash_after_turn})
             raise SimulatedCrash(f"simulated crash after agent turn {f.crash_after_turn}")
         if f.bad_model:
-            text = Adversary(self._behaviour)(_context(messages))
+            text = Adversary(self.behaviour)(_context(messages))
             self.applied.append({"fault": "bad_model", "agent_turn": self.calls,
-                                 "behaviour": self._behaviour.value})
-            return ModelTurn(text=text, tool_calls=(), tokens_in=0, tokens_out=0, cached_in=0)
+                                 "behaviour": self.behaviour.value})
+            return _as_turn(text, self.calls)
         turn = self._model.invoke(messages, tools)
         if turn.tool_calls or f.format_drift <= 0.0:
             return turn
-        if self._drift_rng.random() >= f.format_drift:
+        if not drifts(self.fault_seed, self.calls, f.format_drift):
             return turn
         self.applied.append({"fault": "format_drift", "agent_turn": self.calls})
         # `raw` is dropped so an adapter sends the drifted text back, not the original.
         return replace(turn, text=_drift(turn.text), raw=None)
 
 
-def wrap(model: ChatModel, faults: Faults, run_id: str) -> ChatModel:
+def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     """MODEL with FAULTS injected around it; MODEL itself when there are none.
 
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
+    FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
     if replace(faults, budget_scale=1.0) == NO_FAULTS:  # a squeeze acts on the harness
         return model
-    return FaultyModel(model, faults, run_id)
+    return FaultyModel(model, faults, fault_seed)

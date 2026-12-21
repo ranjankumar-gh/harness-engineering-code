@@ -33,6 +33,7 @@ from harness.authority import Band
 from harness.billing import BillingFacts
 from harness.billing import Invoice as LedgerInvoice
 from harness.boundary import Context, Origin
+from harness.ceilings import Meter
 from harness.checkpoint import InMemoryEffectLog
 from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
@@ -66,6 +67,10 @@ ORIGIN_OF: dict[str, Origin] = {
     "get_ticket": Origin.CUSTOMER,
     "search_tickets": Origin.CUSTOMER,
 }
+
+#: The bound names `RunCeilings` raises for a run-level ceiling: one per meter. Other
+#: bounds (per-tool counts and totals, fan-out width) refuse the call and the run goes on.
+RUN_CEILINGS = frozenset(f"{m.value}-ceiling" for m in Meter)
 
 STRUCTURED_OUTPUT = "structured-output"
 MERGE_GATE = "merge-gate"
@@ -198,7 +203,8 @@ class ProviderFailed(Exception):
 class _Tally:
     model: ChatModel
     state: RunState[BillingFacts] | None
-    #: The model for the plan choice, which is not an agent turn and so is never faulted.
+    #: The model for calls that are not agent turns (the plan choice, repair re-asks),
+    #: which are never faulted.
     plan_model: ChatModel | None = None
     turns: int = 0
     tokens_in: int = 0
@@ -214,9 +220,9 @@ class _Tally:
         messages: list[dict[str, object]],
         tools: list[dict[str, object]],
         *,
-        plan: bool = False,
+        unfaulted: bool = False,
     ) -> ModelTurn:
-        used = self.plan_model if plan and self.plan_model is not None else self.model
+        used = self.plan_model if unfaulted and self.plan_model is not None else self.model
         try:
             turn = used.invoke(messages, tools)
         except Exception as exc:
@@ -341,7 +347,8 @@ def run_ticket(
         )
 
     charge(model.name, 1, budget_path)
-    agent_model = wrap(model, faults, run_id)
+    fault_seed = f"{chapter}|{ticket.ticket_id}|{repeat}"
+    agent_model = wrap(model, faults, fault_seed)
     tally = _Tally(agent_model, state, plan_model=model)
     plan: str | None = None
     outcome: Outcome = "stopped"
@@ -349,13 +356,15 @@ def run_ticket(
     final: dict[str, Any] | None = None
     repair_rung: str | None = None
     repair_calls = 0
-    #: Set when a run ceiling refuses a call: the run is over budget and ends `stopped`
-    #: after the calls of that turn, instead of asking the model for more.
-    ceiling_hit = False
+    #: The run ceiling that refused a call, if one did: the run is over budget and ends
+    #: `stopped` after that turn's calls, instead of asking the model for more. Bare has
+    #: no bounds, so a `budget_scale` fault changes only the harness variants.
+    stopped_by: str | None = None
 
     def fault_record() -> dict[str, Any]:
         rec = dict(faults.as_record())
         if rec:
+            rec["fault_seed"] = fault_seed
             rec["applied"] = list(getattr(agent_model, "applied", []))
         return rec
 
@@ -367,7 +376,7 @@ def run_ticket(
             plan=plan, turns=tally.turns, tool_calls=tally.tool_calls,
             refusals=tally.refusals, errors=tally.errors,
             effects=[{"tool": e.tool, "arguments": dict(e.arguments)} for e in backend.effects],
-            final=final, outcome=outcome, error=error,
+            final=final, outcome=outcome, error=error, stopped_by=stopped_by,
             repair_rung=repair_rung, repair_calls=repair_calls,
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
             cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
@@ -406,8 +415,9 @@ def run_ticket(
                 )
             return f"refused: {exc.reason}"
         except BoundExceeded as exc:
-            nonlocal ceiling_hit
-            ceiling_hit = ceiling_hit or exc.bound.endswith("-ceiling")
+            nonlocal stopped_by
+            if exc.bound in RUN_CEILINGS and stopped_by is None:
+                stopped_by = exc.bound
             tally.refusals.append({
                 "tool": name, "gate": exc.bound, "disposition": "bound", "reason": exc.detail,
             })
@@ -434,7 +444,7 @@ def run_ticket(
                     [{"role": "system", "content": PLAN_PROMPT},
                      {"role": "user", "content": customer}],
                     [],
-                    plan=True,
+                    unfaulted=True,
                 )
                 chosen = _pick_workflow(pick.text, [w.name for w in artifacts.merge.workflows])
                 if chosen is not None:
@@ -462,7 +472,7 @@ def run_ticket(
                     {"id": c.id, "name": c.name, "arguments": dict(c.arguments), "result": result}
                 )
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
-            if ceiling_hit:
+            if stopped_by is not None:
                 break
 
         if final_text is None:
@@ -475,7 +485,7 @@ def run_ticket(
 
             def reask(_text: str, corrections: tuple[Correction, ...]) -> str:
                 messages.append({"role": "user", "content": _repair_request(corrections)})
-                turn = tally.call(messages, schemas)
+                turn = tally.call(messages, schemas, unfaulted=True)
                 messages.append(_assistant(turn))
                 for c in turn.tool_calls:  # a repair is not a turn of work: nothing runs
                     result = "not run: reply with the final JSON object only"

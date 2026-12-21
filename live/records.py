@@ -40,6 +40,9 @@ class RunRecord(BaseModel):
     final: dict[str, Any] | None
     outcome: Outcome
     error: str | None
+    #: The run ceiling (`model_calls-ceiling`, ...) that ended the run as `stopped`; None
+    #: when the run ended some other way.
+    stopped_by: str | None = None
     #: The repair-ladder rung that settled the final answer (accept, deterministic,
     #: reask, narrow, defer); None when the answer was parsed directly or never came.
     repair_rung: str | None = None
