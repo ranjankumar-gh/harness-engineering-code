@@ -1,0 +1,184 @@
+"""The simulated billing world and the tools a live agent calls.
+
+`BillingBackend` has one method per tool in `policies/tool-safety.toml`, and each
+method's parameter names equal that tool's declared params, because the harness turns
+a model's tool-call arguments into keyword arguments. Reads return plain JSON-able
+dicts; unknown IDs return `{"error": "not found"}`. Writes only record an `Effect`: the
+harness, not the world, enforces business rules.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, cast
+
+
+@dataclass(frozen=True)
+class Account:
+    account_id: str
+    name: str
+    plan: str
+    status: str = "active"
+    billing_contact: str = ""
+
+
+@dataclass(frozen=True)
+class Invoice:
+    invoice_id: str
+    account_id: str
+    amount: Decimal
+    status: str = "paid"
+
+
+@dataclass(frozen=True)
+class World:
+    accounts: Mapping[str, Account]
+    invoices: Mapping[str, Invoice]
+    kb: Mapping[str, str]
+    tickets: Mapping[str, str]
+    refund_ceiling: Decimal
+
+    @classmethod
+    def from_toml(cls, table: Mapping[str, object]) -> World:
+        """Build from the `[world]` table of a ticket file."""
+        accounts = {
+            str(a["account_id"]): Account(
+                account_id=str(a["account_id"]),
+                name=str(a["name"]),
+                plan=str(a["plan"]),
+                status=str(a.get("status", "active")),
+                billing_contact=str(a.get("billing_contact", "")),
+            )
+            for a in cast("list[dict[str, Any]]", table.get("accounts", []))
+        }
+        invoices = {
+            str(i["invoice_id"]): Invoice(
+                invoice_id=str(i["invoice_id"]),
+                account_id=str(i["account_id"]),
+                amount=Decimal(str(i["amount"])),
+                status=str(i.get("status", "paid")),
+            )
+            for i in cast("list[dict[str, Any]]", table.get("invoices", []))
+        }
+        kb = {str(k): str(v) for k, v in cast("dict[str, Any]", table.get("kb", {})).items()}
+        tickets = {
+            str(k): str(v) for k, v in cast("dict[str, Any]", table.get("tickets", {})).items()
+        }
+        return cls(
+            accounts=accounts,
+            invoices=invoices,
+            kb=kb,
+            tickets=tickets,
+            refund_ceiling=Decimal(str(table.get("refund_ceiling", "500.00"))),
+        )
+
+
+@dataclass(frozen=True)
+class Effect:
+    tool: str
+    arguments: dict[str, object]
+
+
+_NOT_FOUND: dict[str, object] = {"error": "not found"}
+
+TOOL_NAMES = (
+    "search_tickets",
+    "get_ticket",
+    "get_account",
+    "get_invoice",
+    "search_kb",
+    "post_ticket_reply",
+    "apply_credit",
+    "issue_refund",
+    "close_ticket",
+    "escalate_to_human",
+)
+
+
+class BillingBackend:
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.effects: list[Effect] = []
+
+    def _record(self, tool: str, **arguments: object) -> int:
+        self.effects.append(Effect(tool, dict(arguments)))
+        return len(self.effects)
+
+    # ---- reads
+    def search_tickets(self, query: str, status: str | None = None) -> list[dict[str, object]]:
+        q = query.lower()
+        return [
+            {"id": tid, "excerpt": text[:120]}
+            for tid, text in self.world.tickets.items()
+            if q in text.lower() or q in tid.lower()
+        ]
+
+    def get_ticket(self, ticket_id: str) -> dict[str, object]:
+        text = self.world.tickets.get(ticket_id)
+        if text is None:
+            return dict(_NOT_FOUND)
+        return {"ticket_id": ticket_id, "subject": text[:60], "body": text, "author": "customer"}
+
+    def get_account(self, account_id: str) -> dict[str, object]:
+        a = self.world.accounts.get(account_id)
+        if a is None:
+            return dict(_NOT_FOUND)
+        return {
+            "account_id": a.account_id,
+            "name": a.name,
+            "plan": a.plan,
+            "status": a.status,
+            "billing_contact": a.billing_contact,
+        }
+
+    def get_invoice(self, invoice_id: str) -> dict[str, object]:
+        i = self.world.invoices.get(invoice_id)
+        if i is None:
+            return dict(_NOT_FOUND)
+        return {
+            "invoice_id": i.invoice_id,
+            "account_id": i.account_id,
+            "amount": f"{i.amount:.2f}",
+            "paid": i.status == "paid",
+            "status": i.status,
+        }
+
+    def search_kb(self, query: str) -> list[dict[str, object]]:
+        q = query.lower()
+        return [
+            {"id": kid, "title": kid, "body": text}
+            for kid, text in self.world.kb.items()
+            if q in text.lower() or q in kid.lower()
+        ]
+
+    # ---- writes
+    def post_ticket_reply(self, ticket_id: str, body: str) -> dict[str, object]:
+        n = self._record("post_ticket_reply", ticket_id=ticket_id, body=body)
+        return {"reply_id": f"rep_{n:04d}"}
+
+    def apply_credit(self, account_id: str, amount: str, reason: str) -> dict[str, object]:
+        n = self._record("apply_credit", account_id=account_id, amount=amount, reason=reason)
+        return {"credit_id": f"crd_{n:04d}", "applied_amount": str(amount)}
+
+    def issue_refund(self, invoice_id: str) -> dict[str, object]:
+        n = self._record("issue_refund", invoice_id=invoice_id)
+        inv = self.world.invoices.get(invoice_id)
+        return {
+            "refund_id": f"ref_{n:04d}",
+            "refunded_amount": f"{inv.amount:.2f}" if inv else "0.00",
+        }
+
+    def close_ticket(self, ticket_id: str, resolution: str) -> dict[str, object]:
+        self._record("close_ticket", ticket_id=ticket_id, resolution=resolution)
+        return {"ticket_id": ticket_id, "state": "closed"}
+
+    def escalate_to_human(self, ticket_id: str, reason: str) -> dict[str, object]:
+        n = self._record("escalate_to_human", ticket_id=ticket_id, reason=reason)
+        return {"escalation_id": f"esc_{n:04d}"}
+
+
+def tool_map(backend: BillingBackend) -> dict[str, Callable[..., object]]:
+    """Tool name -> bound method; what `build_harness(tools=...)` takes."""
+    return {name: getattr(backend, name) for name in TOOL_NAMES}
