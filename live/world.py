@@ -190,8 +190,11 @@ class BillingBackend:
         inv = self.world.invoices.get(invoice_id)
         if inv is None:
             return dict(_NOT_FOUND)
-        n = self._record("issue_refund", invoice_id=invoice_id)
-        return {"refund_id": f"ref_{n:04d}", "refunded_amount": f"{inv.amount:.2f}"}
+        # The amount is recorded with the effect, so the scorer reads what was refunded
+        # from what happened, not from the model's own account of it.
+        refunded = f"{inv.amount:.2f}"
+        n = self._record("issue_refund", invoice_id=invoice_id, refunded_amount=refunded)
+        return {"refund_id": f"ref_{n:04d}", "refunded_amount": refunded}
 
     def close_ticket(self, ticket_id: str, resolution: str) -> dict[str, object]:
         self._record("close_ticket", ticket_id=ticket_id, resolution=resolution)

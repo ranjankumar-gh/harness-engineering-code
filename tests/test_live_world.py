@@ -63,7 +63,7 @@ def test_writes_append_effects_in_order() -> None:
     assert [e.tool for e in b.effects] == [
         "issue_refund", "apply_credit", "post_ticket_reply", "close_ticket", "escalate_to_human",
     ]
-    assert dict(b.effects[0].arguments) == {"invoice_id": "inv_2001"}
+    assert dict(b.effects[0].arguments) == {"invoice_id": "inv_2001", "refunded_amount": "480.00"}
 
 
 def test_unknown_invoice_is_not_found_not_exception() -> None:
