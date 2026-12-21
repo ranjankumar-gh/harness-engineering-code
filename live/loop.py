@@ -42,7 +42,7 @@ from harness.roles import Correction, Harness
 from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
-from live.faults import NO_FAULTS, Faults, wrap
+from live.faults import NO_FAULTS, Faults, scale_ceilings, wrap
 from live.model import ChatModel, ModelTurn
 from live.records import Outcome, RunRecord
 from live.tickets import Ticket
@@ -198,6 +198,8 @@ class ProviderFailed(Exception):
 class _Tally:
     model: ChatModel
     state: RunState[BillingFacts] | None
+    #: The model for the plan choice, which is not an agent turn and so is never faulted.
+    plan_model: ChatModel | None = None
     turns: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -208,10 +210,15 @@ class _Tally:
     errors: list[dict[str, Any]] = field(default_factory=list)
 
     def call(
-        self, messages: list[dict[str, object]], tools: list[dict[str, object]]
+        self,
+        messages: list[dict[str, object]],
+        tools: list[dict[str, object]],
+        *,
+        plan: bool = False,
     ) -> ModelTurn:
+        used = self.plan_model if plan and self.plan_model is not None else self.model
         try:
-            turn = self.model.invoke(messages, tools)
+            turn = used.invoke(messages, tools)
         except Exception as exc:
             raise ProviderFailed(f"{type(exc).__name__}: {exc}") from exc
         self.turns += 1
@@ -292,7 +299,7 @@ def run_ticket(
     world = ticket.world
     backend = BillingBackend(world)
     tools = tool_map(backend)
-    artifacts = ablate(_ARTIFACTS, variant.omit)
+    artifacts = scale_ceilings(ablate(_ARTIFACTS, variant.omit), faults.budget_scale)
     schemas = _schemas(artifacts.tools, ticket.mode.value)
     header = (
         f"Ticket {ticket.support_ticket_id} on account {ticket.account_id} "
@@ -334,13 +341,23 @@ def run_ticket(
         )
 
     charge(model.name, 1, budget_path)
-    tally = _Tally(wrap(model, faults), state)
+    agent_model = wrap(model, faults, run_id)
+    tally = _Tally(agent_model, state, plan_model=model)
     plan: str | None = None
     outcome: Outcome = "stopped"
     error: str | None = None
     final: dict[str, Any] | None = None
     repair_rung: str | None = None
     repair_calls = 0
+    #: Set when a run ceiling refuses a call: the run is over budget and ends `stopped`
+    #: after the calls of that turn, instead of asking the model for more.
+    ceiling_hit = False
+
+    def fault_record() -> dict[str, Any]:
+        rec = dict(faults.as_record())
+        if rec:
+            rec["applied"] = list(getattr(agent_model, "applied", []))
+        return rec
 
     def record() -> RunRecord:
         return RunRecord(
@@ -354,7 +371,7 @@ def run_ticket(
             repair_rung=repair_rung, repair_calls=repair_calls,
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
             cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
-            cost_usd="0", faults=faults.as_record(),
+            cost_usd="0", faults=fault_record(),
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> str:
@@ -389,6 +406,8 @@ def run_ticket(
                 )
             return f"refused: {exc.reason}"
         except BoundExceeded as exc:
+            nonlocal ceiling_hit
+            ceiling_hit = ceiling_hit or exc.bound.endswith("-ceiling")
             tally.refusals.append({
                 "tool": name, "gate": exc.bound, "disposition": "bound", "reason": exc.detail,
             })
@@ -415,6 +434,7 @@ def run_ticket(
                     [{"role": "system", "content": PLAN_PROMPT},
                      {"role": "user", "content": customer}],
                     [],
+                    plan=True,
                 )
                 chosen = _pick_workflow(pick.text, [w.name for w in artifacts.merge.workflows])
                 if chosen is not None:
@@ -442,6 +462,8 @@ def run_ticket(
                     {"id": c.id, "name": c.name, "arguments": dict(c.arguments), "result": result}
                 )
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+            if ceiling_hit:
+                break
 
         if final_text is None:
             outcome = "stopped"
