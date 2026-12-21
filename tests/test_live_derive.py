@@ -90,6 +90,27 @@ def test_defer_stays_no_resolution_without_repair_tokens(tmp_path: Path) -> None
     assert out.tokens_in == 20
 
 
+def test_provider_failure_mid_repair_keeps_completed_reasks(tmp_path: Path) -> None:
+    rec = run_ticket(
+        a_ticket(),
+        ScriptedModel([say("billing-question", 10, 5), say("oops", 20, 6),
+                       say("still oops", 300, 70), RuntimeError("provider down")]),
+        FULL, chapter="t", repeat=0, budget_path=tmp_path / "budget.yml",
+    )
+    assert rec.outcome == "error" and rec.first_final_passed is False
+    assert rec.repair_calls == 1 and rec.repair_tokens_in == 300
+    out = as_reject(rec)
+    assert out.outcome == "no_resolution" and out.repair_calls == 0
+    assert out.turns == rec.turns - 1 == 2
+    assert (out.tokens_in, out.tokens_out) == (30, 11)
+
+
+def test_already_derived_raises(tmp_path: Path) -> None:
+    rec = full_run(tmp_path, say("billing-question"), say(final()))
+    with pytest.raises(ValueError, match="already derived"):
+        as_reject(as_reject(rec))
+
+
 def test_never_reached_final_answer_is_unchanged(tmp_path: Path) -> None:
     rec = run_ticket(a_ticket(), ScriptedModel([say("billing-question")]), FULL, chapter="t",
                      repeat=0, max_turns=0, budget_path=tmp_path / "budget.yml")

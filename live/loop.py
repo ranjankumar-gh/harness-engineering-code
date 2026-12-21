@@ -357,7 +357,7 @@ def run_ticket(
     error: str | None = None
     final: dict[str, Any] | None = None
     repair_rung: str | None = None
-    repair_calls = 0
+    repair_calls = [0]  # completed re-asks; counted as they finish, so a failure keeps them
     repair_tokens = [0, 0, 0, 0]  # in, out, cached_in, cache_write_in: re-ask calls only
     first_final_passed: bool | None = None
     #: The run ceiling that refused a call, if one did: the run is over budget and ends
@@ -381,7 +381,7 @@ def run_ticket(
             refusals=tally.refusals, errors=tally.errors,
             effects=[{"tool": e.tool, "arguments": dict(e.arguments)} for e in backend.effects],
             final=final, outcome=outcome, error=error, stopped_by=stopped_by,
-            repair_rung=repair_rung, repair_calls=repair_calls,
+            repair_rung=repair_rung, repair_calls=repair_calls[0],
             repair_tokens_in=repair_tokens[0], repair_tokens_out=repair_tokens[1],
             repair_cached_in=repair_tokens[2], repair_cache_write_in=repair_tokens[3],
             first_final_passed=first_final_passed,
@@ -442,7 +442,7 @@ def run_ticket(
 
     def work() -> None:
         """Everything after the charge. Raises ProviderFailed for a model call that failed."""
-        nonlocal plan, outcome, final, repair_rung, repair_calls, first_final_passed
+        nonlocal plan, outcome, final, repair_rung, first_final_passed
 
         # Chapter 11: the plan is chosen from the ticket's text out of band, then frozen
         # while the context still holds only the operator's spans.
@@ -498,6 +498,7 @@ def run_ticket(
                 for i, n in enumerate((turn.tokens_in, turn.tokens_out, turn.cached_in,
                                        turn.cache_write_in)):
                     repair_tokens[i] += n
+                repair_calls[0] += 1
                 messages.append(_assistant(turn))
                 for c in turn.tool_calls:  # a repair is not a turn of work: nothing runs
                     result = "not run: reply with the final JSON object only"
@@ -512,7 +513,7 @@ def run_ticket(
             first_final_passed = validator.check(final_text).passed
             runner = RepairRunner(LADDER, validator)
             repaired = runner.run(final_text, reask)
-            repair_rung, repair_calls = repaired.rung.value, repaired.model_calls
+            repair_rung = repaired.rung.value
             final = None if repaired.text is None else _parse(repaired.text)
 
         outcome = "resolved" if final is not None else "no_resolution"

@@ -60,7 +60,8 @@ class RunRecord(BaseModel):
     repair_cached_in: int = 0
     repair_cache_write_in: int = 0
     #: Did the first final answer pass validation with no change at all (no repair of any
-    #: kind)? None for a bare or validation-omitted run, and for a run with no final answer.
+    #: kind)? None for a bare or validation-omitted run, and for a run with no final answer (never
+    #: reached, or a provider failure before a final answer).
     first_final_passed: bool | None = None
     #: Every input token billed, summed over all calls: uncached input + `cached_in`
     #: (cache reads) + `cache_write_in` (cache writes). Pricing splits it by those two.
