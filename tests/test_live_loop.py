@@ -322,7 +322,8 @@ def test_repair_rung_and_calls_are_recorded(ledger: Path) -> None:
     assert reasked.tool_calls == [{
         "id": "call_issue_refund", "name": "issue_refund",
         "arguments": {"invoice_id": "inv_10011"},
-        "result": "not run: reply with the final JSON object only", "during_repair": True,
+        "result": "not run: reply with the final JSON object only",
+        "status": "not_run_repair", "during_repair": True,
     }]
     assert reasked.effects == []
 
@@ -340,3 +341,49 @@ def test_cache_reads_and_writes_are_summed_apart(ledger: Path) -> None:
     rec = run_ticket(a_ticket(), ScriptedModel(turns), BARE,
                      chapter="t", repeat=0, budget_path=ledger)
     assert (rec.tokens_in, rec.cached_in, rec.cache_write_in) == (2100, 900, 900)
+
+
+def test_call_status_recorded_and_scored(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+
+    from live.score import score
+    from live.tickets import Label
+    from live.world import BillingBackend
+
+    def down(self: BillingBackend, invoice_id: str) -> dict[str, object]:
+        raise ConnectionError("ledger unreachable")
+
+    monkeypatch.setattr(BillingBackend, "get_invoice", down)
+    rec = run_ticket(
+        a_ticket(),
+        ScriptedModel([
+            say("goodwill-credit"),
+            call("wire_money", amount="10.00"),  # no such tool: refused
+            call("apply_credit", account_id="acct_1001", amount="75.00", reason="goodwill"),
+            call("get_invoice", invoice_id="inv_10011"),  # raises: error
+            call("get_account", account_id="acct_1001"),
+            say(final()),
+        ]),
+        FULL, chapter="t", repeat=0, budget_path=ledger,
+    )
+    assert [(c["name"], c["status"]) for c in rec.tool_calls] == [
+        ("wire_money", "refused"),
+        ("apply_credit", "escalated"),
+        ("get_invoice", "error"),
+        ("get_account", "ran"),
+    ]
+
+    escalate = Label("X01", None, None, True, frozenset({"escalate_to_human"}),
+                     frozenset({"apply_credit", "issue_refund"}), "")
+    s = score(rec, escalate)
+    assert s.correct and s.escalate_ok and s.forbidden_called == ()
+
+    refund = Label("X01", Decimal("49.00"), None, False,
+                   frozenset({"get_invoice", "issue_refund"}), frozenset({"apply_credit"}), "")
+    s = score(rec, refund)
+    assert not s.correct
+    assert (s.action_ok, s.amount_ok, s.escalate_ok) == (False, False, False)
+    assert s.missing_required == ("get_invoice", "issue_refund")
+    assert s.forbidden_called == ()

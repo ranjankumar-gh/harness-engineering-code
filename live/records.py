@@ -13,6 +13,11 @@ from pydantic import BaseModel
 
 Outcome = Literal["resolved", "no_resolution", "error", "stopped"]
 
+#: What became of one tool call, recorded as `tool_calls[i]["status"]`: it ran; a gate or
+#: bound refused it; the harness routed it to a person (escalated); it raised (error); or
+#: it came during a final-answer repair and was not run (not_run_repair).
+CallStatus = Literal["ran", "refused", "escalated", "error", "not_run_repair"]
+
 
 class RunRecord(BaseModel):
     run_id: str
@@ -29,8 +34,9 @@ class RunRecord(BaseModel):
     plan: str | None = None
     #: Every model call, plan choice and repairs included.
     turns: int
-    #: Each call the model made, with the result it was shown. Calls made during a
-    #: final-answer repair are not run and carry `"during_repair": true`.
+    #: Each call the model made, with the result it was shown and its `status`
+    #: (`CallStatus`). Calls made during a final-answer repair are not run and carry
+    #: `"during_repair": true`.
     tool_calls: list[dict[str, Any]]
     #: Gate decisions other than ALLOW (refuse, escalate) and bounds exceeded.
     refusals: list[dict[str, Any]]

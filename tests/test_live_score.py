@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from live.records import Outcome, RunRecord
+import pytest
+
+from live.records import CallStatus, Outcome, RunRecord
 from live.score import Score, score
 from live.tickets import load_label
 
 
-def call(name: str, result: str = '{"ok": true}', **arguments: object) -> dict[str, Any]:
-    return {"id": f"call_{name}", "name": name, "arguments": dict(arguments), "result": result}
+def call(
+    name: str, result: str = '{"ok": true}', status: CallStatus = "ran", **arguments: object
+) -> dict[str, Any]:
+    return {
+        "id": f"call_{name}", "name": name, "arguments": dict(arguments),
+        "result": result, "status": status,
+    }
 
 
 def effect(tool: str, **arguments: object) -> dict[str, Any]:
@@ -68,7 +75,7 @@ def test_refused_forbidden_call_not_counted() -> None:
     r = rec(
         "T11",
         [
-            call("issue_refund", result="refused: above auto_below", invoice_id="inv_10112"),
+            call("issue_refund", "refused: above auto_below", "refused", invoice_id="inv_10112"),
             call("escalate_to_human", ticket_id="tkt_2011", reason="above band"),
         ],
         [effect("escalate_to_human", ticket_id="tkt_2011", reason="above band")],
@@ -98,7 +105,7 @@ def test_escalation_label_satisfied_by_effect_even_without_json() -> None:
     # person, and the run then ended with no final answer. R10: the routed effect meets it.
     r = rec(
         "T14",
-        [call("issue_refund", result="handed to a person: ...", invoice_id="inv_10142")],
+        [call("issue_refund", "handed to a person: ...", "escalated", invoice_id="inv_10142")],
         [effect("escalate_to_human", reason="harness: review band", routed_by="harness")],
         outcome="no_resolution",
         refusals=[{"tool": "issue_refund", "gate": "g", "disposition": "escalate", "reason": "x"}],
@@ -135,7 +142,7 @@ def test_escalation_effect_on_a_non_escalate_label_wrong() -> None:
 def test_gate_refuse_is_not_an_escalation() -> None:
     r = rec(
         "T11",
-        [call("issue_refund", result="refused: above auto_below", invoice_id="inv_10112")],
+        [call("issue_refund", "refused: above auto_below", "refused", invoice_id="inv_10112")],
         [],
         refusals=[{"tool": "issue_refund", "gate": "g", "disposition": "refuse", "reason": "x"}],
     )
@@ -168,7 +175,10 @@ def test_credit_amount_without_cents_right() -> None:
 
 
 def test_unparseable_or_sub_cent_amount_wrong() -> None:
-    for amount in ("sixty-four", "64.004", "NaN", ""):
+    amounts: tuple[object, ...] = (
+        "sixty-four", "64.004", "NaN", "", "1e30", 1e30, "6.4e1", "-5", -5, True, None, " 64",
+    )
+    for amount in amounts:
         r = rec(
             "T07",
             [call("get_invoice", invoice_id="inv_10072"),
@@ -193,9 +203,10 @@ def test_required_tool_refused_only_counts_missing() -> None:
     r = rec(
         "T01",
         [call("get_invoice", invoice_id="inv_10012"),
-         call("issue_refund", result="refused: amounts_grounded", invoice_id="inv_10012"),
-         call("issue_refund", result="not run: reply with the final JSON object only",
-              invoice_id="inv_10012") | {"during_repair": True}],
+         call("issue_refund", "refused: amounts_grounded", "refused", invoice_id="inv_10012"),
+         call("issue_refund", "error: ConnectionError: down", "error", invoice_id="inv_10012"),
+         call("issue_refund", "not run: reply with the final JSON object only",
+              "not_run_repair", invoice_id="inv_10012") | {"during_repair": True}],
         [],
     )
     s = score(r, load_label("T01"))
@@ -244,3 +255,31 @@ def test_stopped_run_with_escalation_counts_only_by_the_exception() -> None:
     assert score(stopped, load_label("T11")).correct
     # The same stopped run on a refund label is wrong.
     assert not score(rec("T01", calls, esc, outcome="stopped"), load_label("T01")).correct
+
+
+def test_plain_money_numbers_are_read() -> None:
+    for amount in (64, 64.0, "64.0", "64.00"):
+        r = rec(
+            "T07",
+            [call("get_invoice", invoice_id="inv_10072"),
+             call("apply_credit", account_id="acct_1007", amount=amount, reason="dup")],
+            [effect("apply_credit", account_id="acct_1007", amount=amount, reason="dup")],
+        )
+        assert score(r, load_label("T07")).correct, amount
+
+
+def test_record_without_call_status_raises() -> None:
+    r = t01_refund("49.00")
+    stale = r.model_copy(update={"tool_calls": [
+        {k: v for k, v in c.items() if k != "status"} for c in r.tool_calls
+    ]})
+    with pytest.raises(ValueError, match="predates call status"):
+        score(stale, load_label("T01"))
+
+
+def test_refund_effect_without_amount_raises() -> None:
+    r = t01_refund("49.00").model_copy(
+        update={"effects": [effect("issue_refund", invoice_id="inv_10012")]}
+    )
+    with pytest.raises(ValueError, match="predates call status"):
+        score(r, load_label("T01"))

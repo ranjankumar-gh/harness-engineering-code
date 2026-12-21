@@ -45,7 +45,7 @@ from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
 from live.faults import NO_FAULTS, Faults, scale_ceilings, wrap
 from live.model import ChatModel, ModelTurn
-from live.records import Outcome, RunRecord
+from live.records import CallStatus, Outcome, RunRecord
 from live.tickets import Ticket
 from live.variants import Variant, ablate
 from live.world import BillingBackend, tool_map
@@ -383,15 +383,16 @@ def run_ticket(
             cost_usd="0", faults=fault_record(),
         )
 
-    def dispatch(name: str, arguments: dict[str, object]) -> str:
+    def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
+        """Run one call; return what the model is shown and what became of the call."""
         if harness is None or state is None:
             fn = tools.get(name)
             if fn is None:
-                return f"error: there is no tool called {name}"
+                return f"error: there is no tool called {name}", "error"
             try:
-                return _dump(fn(**arguments))
+                return _dump(fn(**arguments)), "ran"
             except Exception as exc:
-                return f"error: {type(exc).__name__}: {exc}"
+                return f"error: {type(exc).__name__}: {exc}", "error"
 
         proposal = Proposal(name, dict(arguments))
         state.proposal = proposal
@@ -412,8 +413,8 @@ def run_ticket(
                     f"handed to a person: the harness routed this request to a human "
                     f"reviewer ({exc.gate}: {exc.reason}). It has not been carried out. "
                     f"Do not retry it."
-                )
-            return f"refused: {exc.reason}"
+                ), "escalated"
+            return f"refused: {exc.reason}", "refused"
         except BoundExceeded as exc:
             nonlocal stopped_by
             if exc.bound in RUN_CEILINGS and stopped_by is None:
@@ -421,16 +422,16 @@ def run_ticket(
             tally.refusals.append({
                 "tool": name, "gate": exc.bound, "disposition": "bound", "reason": exc.detail,
             })
-            return f"refused: {exc.bound}: {exc.detail}"
+            return f"refused: {exc.bound}: {exc.detail}", "refused"
         except Exception as exc:
             # Not a decision: something in the harness or the tool raised. Kept apart
             # from refusals, and the model sees what the bare variant would.
             detail = f"{type(exc).__name__}: {exc}"
             tally.errors.append({"tool": name, "error": detail})
-            return f"error: {detail}"
+            return f"error: {detail}", "error"
         text = _dump(value)
         state.context = state.context.add(ORIGIN_OF.get(name, Origin.TOOL_RESULT), text, name)
-        return text
+        return text, "ran"
 
     def work() -> None:
         """Everything after the charge. Raises ProviderFailed for a model call that failed."""
@@ -467,10 +468,11 @@ def run_ticket(
                 final_text = turn.text
                 break
             for c in turn.tool_calls:
-                result = dispatch(c.name, dict(c.arguments))
-                tally.tool_calls.append(
-                    {"id": c.id, "name": c.name, "arguments": dict(c.arguments), "result": result}
-                )
+                result, status = dispatch(c.name, dict(c.arguments))
+                tally.tool_calls.append({
+                    "id": c.id, "name": c.name, "arguments": dict(c.arguments),
+                    "result": result, "status": status,
+                })
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
             if stopped_by is not None:
                 break
@@ -491,7 +493,7 @@ def run_ticket(
                     result = "not run: reply with the final JSON object only"
                     tally.tool_calls.append({
                         "id": c.id, "name": c.name, "arguments": dict(c.arguments),
-                        "result": result, "during_repair": True,
+                        "result": result, "status": "not_run_repair", "during_repair": True,
                     })
                     messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
                 return turn.text
