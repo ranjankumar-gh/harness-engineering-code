@@ -201,6 +201,17 @@ class BillingBackend:
         n = self._record("escalate_to_human", ticket_id=ticket_id, reason=reason)
         return {"escalation_id": f"esc_{n:04d}"}
 
+    # ---- not a tool: the harness's own hand-off
+    def route_to_human(self, reason: str) -> dict[str, object]:
+        """The harness, not the model, handed a request to a person.
+
+        Called by the live loop when a gate returns ESCALATE (a review band). It records
+        the same effect the escalate tool does, marked `routed_by="harness"`, so the scorer
+        can tell the two apart. It is not in TOOL_NAMES, so no model can call it.
+        """
+        n = self._record("escalate_to_human", reason=reason, routed_by="harness")
+        return {"escalation_id": f"esc_{n:04d}"}
+
 
 def tool_map(backend: BillingBackend) -> dict[str, Callable[..., object]]:
     """Tool name -> bound method; what `build_harness(tools=...)` takes."""
