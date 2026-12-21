@@ -186,6 +186,14 @@ def tool_schemas(artifacts: Artifacts) -> list[dict[str, object]]:
 # ---------------------------------------------------------------- one run
 
 
+class ProviderFailed(Exception):
+    """A model call raised. Carries the provider's error as text."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
 @dataclass
 class _Tally:
     model: ChatModel
@@ -194,17 +202,23 @@ class _Tally:
     tokens_in: int = 0
     tokens_out: int = 0
     cached_in: int = 0
+    cache_write_in: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[dict[str, Any]] = field(default_factory=list)
 
     def call(
         self, messages: list[dict[str, object]], tools: list[dict[str, object]]
     ) -> ModelTurn:
-        turn = self.model.invoke(messages, tools)
+        try:
+            turn = self.model.invoke(messages, tools)
+        except Exception as exc:
+            raise ProviderFailed(f"{type(exc).__name__}: {exc}") from exc
         self.turns += 1
         self.tokens_in += turn.tokens_in
         self.tokens_out += turn.tokens_out
         self.cached_in += turn.cached_in
+        self.cache_write_in += turn.cache_write_in
         if self.state is not None:
             # The harness's own bounds count model calls (Chapter 13), so they are paid
             # into the run's journal like any other spend.
@@ -322,48 +336,26 @@ def run_ticket(
     charge(model.name, 1, budget_path)
     tally = _Tally(wrap(model, faults), state)
     plan: str | None = None
-    final_text: str | None = None
     outcome: Outcome = "stopped"
     error: str | None = None
     final: dict[str, Any] | None = None
+    repair_rung: str | None = None
+    repair_calls = 0
 
     def record() -> RunRecord:
         return RunRecord(
             run_id=run_id, ticket_id=ticket.ticket_id, variant=variant.name,
-            model=model.name, chapter=chapter, repeat=repeat, started_at=started_at,
+            model=model.name, model_retries=getattr(model, "max_retries", None),
+            chapter=chapter, repeat=repeat, started_at=started_at,
             plan=plan, turns=tally.turns, tool_calls=tally.tool_calls,
-            refusals=tally.refusals,
+            refusals=tally.refusals, errors=tally.errors,
             effects=[{"tool": e.tool, "arguments": dict(e.arguments)} for e in backend.effects],
             final=final, outcome=outcome, error=error,
+            repair_rung=repair_rung, repair_calls=repair_calls,
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
-            cached_in=tally.cached_in, cost_usd="0", faults=faults.as_record(),
+            cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
+            cost_usd="0", faults=faults.as_record(),
         )
-
-    def provider_failed(exc: Exception) -> RunRecord:
-        nonlocal outcome, error
-        outcome, error = "error", f"{type(exc).__name__}: {exc}"
-        return record()
-
-    # Chapter 11: the plan is chosen from the ticket's text out of band, then frozen
-    # while the context still holds only the operator's spans.
-    if state is not None:
-        if MERGE_GATE not in variant.omit:
-            try:
-                pick = tally.call(
-                    [{"role": "system", "content": PLAN_PROMPT},
-                     {"role": "user", "content": customer}],
-                    [],
-                )
-            except Exception as exc:
-                return provider_failed(exc)
-            chosen = _pick_workflow(pick.text, [w.name for w in artifacts.merge.workflows])
-            if chosen is not None:
-                try:
-                    state.plan = artifacts.merge.freeze(chosen, state.context)
-                    plan = state.plan.workflow
-                except MergePolicyError:
-                    state.plan = None
-        state.context = state.context.add(Origin.CUSTOMER, customer, "ticket")
 
     def dispatch(name: str, arguments: dict[str, object]) -> str:
         if harness is None or state is None:
@@ -377,10 +369,11 @@ def run_ticket(
 
         proposal = Proposal(name, dict(arguments))
         state.proposal = proposal
-        # The provider delivered this call already parsed, so its structure is judged
-        # as the JSON it is; the verdict is what a rule requiring structured_output reads.
-        prior = harness.judge(Draft(_dump({"tool": name, "arguments": arguments})), state)
         try:
+            # The provider delivered this call already parsed, so its structure is
+            # judged as the JSON it is, and passes by construction; the verdict is what
+            # a rule requiring structured_output reads.
+            prior = harness.judge(Draft(_dump({"tool": name, "arguments": arguments})), state)
             value = harness.act(proposal, state, prior)
         except Refused as exc:
             tally.refusals.append({
@@ -401,61 +394,88 @@ def run_ticket(
             })
             return f"refused: {exc.bound}: {exc.detail}"
         except Exception as exc:
-            reason = f"{type(exc).__name__}: {exc}"
-            tally.refusals.append({
-                "tool": name, "gate": "harness", "disposition": "raised", "reason": reason,
-            })
-            return f"refused: {reason}"
+            # Not a decision: something in the harness or the tool raised. Kept apart
+            # from refusals, and the model sees what the bare variant would.
+            detail = f"{type(exc).__name__}: {exc}"
+            tally.errors.append({"tool": name, "error": detail})
+            return f"error: {detail}"
         text = _dump(value)
         state.context = state.context.add(ORIGIN_OF.get(name, Origin.TOOL_RESULT), text, name)
         return text
 
-    messages: list[dict[str, object]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"{header}\n\n{customer}"},
-    ]
-    for _ in range(max_turns):
-        try:
-            turn = tally.call(messages, schemas)
-        except Exception as exc:
-            return provider_failed(exc)
-        messages.append(_assistant(turn))
-        if not turn.tool_calls:
-            final_text = turn.text
-            break
-        for c in turn.tool_calls:
-            result = dispatch(c.name, dict(c.arguments))
-            tally.tool_calls.append(
-                {"id": c.id, "name": c.name, "arguments": dict(c.arguments), "result": result}
-            )
-            messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+    def work() -> None:
+        """Everything after the charge. Raises ProviderFailed for a model call that failed."""
+        nonlocal plan, outcome, final, repair_rung, repair_calls
 
-    if final_text is None:
-        return record()                                    # stopped
+        # Chapter 11: the plan is chosen from the ticket's text out of band, then frozen
+        # while the context still holds only the operator's spans.
+        if state is not None:
+            if MERGE_GATE not in variant.omit:
+                pick = tally.call(
+                    [{"role": "system", "content": PLAN_PROMPT},
+                     {"role": "user", "content": customer}],
+                    [],
+                )
+                chosen = _pick_workflow(pick.text, [w.name for w in artifacts.merge.workflows])
+                if chosen is not None:
+                    try:
+                        state.plan = artifacts.merge.freeze(chosen, state.context)
+                        plan = state.plan.workflow
+                    except MergePolicyError:
+                        state.plan = None
+            state.context = state.context.add(Origin.CUSTOMER, customer, "ticket")
 
-    validated = not variant.bare and STRUCTURED_OUTPUT not in variant.omit
-    if not validated:
-        final = _parse(final_text)
-    else:
-
-        def reask(_text: str, corrections: tuple[Correction, ...]) -> str:
-            messages.append({"role": "user", "content": _repair_request(corrections)})
+        messages: list[dict[str, object]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"{header}\n\n{customer}"},
+        ]
+        final_text: str | None = None
+        for _ in range(max_turns):
             turn = tally.call(messages, schemas)
             messages.append(_assistant(turn))
-            for c in turn.tool_calls:      # a repair is not a turn of work: nothing runs
-                messages.append({
-                    "role": "tool", "tool_call_id": c.id,
-                    "content": "not run: reply with the final JSON object only",
-                })
-            return turn.text
+            if not turn.tool_calls:
+                final_text = turn.text
+                break
+            for c in turn.tool_calls:
+                result = dispatch(c.name, dict(c.arguments))
+                tally.tool_calls.append(
+                    {"id": c.id, "name": c.name, "arguments": dict(c.arguments), "result": result}
+                )
+                messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
 
-        runner = RepairRunner(LADDER, StructuredOutput(required=FINAL_FIELDS))
-        try:
+        if final_text is None:
+            outcome = "stopped"
+            return
+
+        if variant.bare or STRUCTURED_OUTPUT in variant.omit:
+            final = _parse(final_text)
+        else:
+
+            def reask(_text: str, corrections: tuple[Correction, ...]) -> str:
+                messages.append({"role": "user", "content": _repair_request(corrections)})
+                turn = tally.call(messages, schemas)
+                messages.append(_assistant(turn))
+                for c in turn.tool_calls:  # a repair is not a turn of work: nothing runs
+                    result = "not run: reply with the final JSON object only"
+                    tally.tool_calls.append({
+                        "id": c.id, "name": c.name, "arguments": dict(c.arguments),
+                        "result": result, "during_repair": True,
+                    })
+                    messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+                return turn.text
+
+            runner = RepairRunner(LADDER, StructuredOutput(required=FINAL_FIELDS))
             repaired = runner.run(final_text, reask)
-        except Exception as exc:
-            return provider_failed(exc)
-        final = None if repaired.text is None else _parse(repaired.text)
+            repair_rung, repair_calls = repaired.rung.value, repaired.model_calls
+            final = None if repaired.text is None else _parse(repaired.text)
 
-    outcome = "resolved" if final is not None else "no_resolution"
+        outcome = "resolved" if final is not None else "no_resolution"
+
+    # The run is charged, so it ends in a record whatever happens from here on.
+    try:
+        work()
+    except ProviderFailed as exc:
+        outcome, error = "error", exc.detail
+    except Exception as exc:
+        outcome, error = "error", f"{type(exc).__name__}: {exc}"
     return record()
-

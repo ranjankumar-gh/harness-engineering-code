@@ -19,6 +19,9 @@ class RunRecord(BaseModel):
     ticket_id: str
     variant: str
     model: str
+    #: The adapter's own retry count on a failed call (invisible as turns); None when
+    #: the model has no such setting (the scripted model).
+    model_retries: int | None = None
     chapter: str
     repeat: int
     started_at: str
@@ -26,15 +29,28 @@ class RunRecord(BaseModel):
     plan: str | None = None
     #: Every model call, plan choice and repairs included.
     turns: int
+    #: Each call the model made, with the result it was shown. Calls made during a
+    #: final-answer repair are not run and carry `"during_repair": true`.
     tool_calls: list[dict[str, Any]]
+    #: Gate decisions other than ALLOW (refuse, escalate) and bounds exceeded.
     refusals: list[dict[str, Any]]
+    #: Exceptions raised in the harness or a tool that were not decisions.
+    errors: list[dict[str, Any]] = []
     effects: list[dict[str, Any]]
     final: dict[str, Any] | None
     outcome: Outcome
     error: str | None
+    #: The repair-ladder rung that settled the final answer (accept, deterministic,
+    #: reask, narrow, defer); None when the answer was parsed directly or never came.
+    repair_rung: str | None = None
+    #: Model calls the repair ladder made, already counted in `turns` and the tokens.
+    repair_calls: int = 0
+    #: Every input token billed, summed over all calls: uncached input + `cached_in`
+    #: (cache reads) + `cache_write_in` (cache writes). Pricing splits it by those two.
     tokens_in: int
     tokens_out: int
     cached_in: int
+    cache_write_in: int = 0
     cost_usd: str
     faults: dict[str, Any]
 

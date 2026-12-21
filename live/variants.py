@@ -7,6 +7,12 @@ emits one is an open loop, and `Harness` refuses to build it (Chapter 3's closur
 Ablating a comparator therefore removes it and the requirement on its verdict, which is
 what deleting the control from a real deployment means: the check and every rule that
 waited on it. The gates keep their bands.
+
+Two consequences for `without("structured-output")`. It also turns off the final-answer
+repair ladder: the loop then parses the model's final text directly, as `bare` does. And
+it changes nothing on tool calls in practice: the provider delivers each call already
+parsed, so the structured-output verdict the loop computes for one passes by
+construction, and a rule requiring it never fails on that ground.
 """
 
 from __future__ import annotations

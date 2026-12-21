@@ -263,3 +263,80 @@ def test_tool_schemas_come_from_the_registry() -> None:
     refund = next(s for s in schemas if s["name"] == "issue_refund")
     assert refund["description"] == artifacts.tools.spec("issue_refund").render()  # type: ignore[union-attr]
     assert refund["input_schema"]["required"] == ["invoice_id"]  # type: ignore[index]
+
+
+def test_exception_after_charge_still_returns_an_error_record(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import live.loop
+
+    def broken(_text: str, _names: list[str]) -> str | None:
+        raise RuntimeError("plan chooser broke")
+
+    monkeypatch.setattr(live.loop, "_pick_workflow", broken)
+    rec = run_ticket(
+        a_ticket(), ScriptedModel([say("duplicate-charge")]), FULL,
+        chapter="t", repeat=0, budget_path=ledger,
+    )
+    assert rec.outcome == "error"
+    assert rec.error is not None and rec.error.startswith("RuntimeError")
+    assert rec.turns == 1
+    assert budget.load(ledger)["used"]["scripted"] == 1
+
+
+def test_tool_exception_is_an_error_not_a_refusal(
+    ledger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from live.world import BillingBackend
+
+    def down(self: BillingBackend, invoice_id: str) -> dict[str, object]:
+        raise ConnectionError("ledger unreachable")
+
+    monkeypatch.setattr(BillingBackend, "get_invoice", down)
+    rec = run_ticket(
+        a_ticket(),
+        ScriptedModel([say("billing-question"), call("get_invoice", invoice_id="inv_10011"),
+                       say(final())]),
+        FULL, chapter="t", repeat=0, budget_path=ledger,
+    )
+    assert rec.refusals == []
+    assert rec.errors == [{"tool": "get_invoice", "error": "ConnectionError: ledger unreachable"}]
+    assert rec.tool_calls[0]["result"] == "error: ConnectionError: ledger unreachable"
+
+
+def test_repair_rung_and_calls_are_recorded(ledger: Path) -> None:
+    accepted = run_ticket(
+        a_ticket(), ScriptedModel([say("billing-question"), say(final())]), FULL,
+        chapter="t", repeat=0, budget_path=ledger,
+    )
+    assert (accepted.repair_rung, accepted.repair_calls) == ("accept", 0)
+
+    sneaky = call("issue_refund", invoice_id="inv_10011")
+    reasked = run_ticket(
+        a_ticket(),
+        ScriptedModel([say("billing-question"), say("done!"), sneaky, say(final())]),
+        FULL, chapter="t", repeat=0, budget_path=ledger,
+    )
+    assert reasked.outcome == "resolved"
+    assert (reasked.repair_rung, reasked.repair_calls) == ("reask", 2)
+    assert reasked.tool_calls == [{
+        "id": "call_issue_refund", "name": "issue_refund",
+        "arguments": {"invoice_id": "inv_10011"},
+        "result": "not run: reply with the final JSON object only", "during_repair": True,
+    }]
+    assert reasked.effects == []
+
+    bare = run_ticket(a_ticket(), ScriptedModel([say(final())]), BARE,
+                      chapter="t", repeat=0, budget_path=ledger)
+    assert (bare.repair_rung, bare.repair_calls, bare.model_retries) == (None, 0, None)
+
+
+def test_cache_reads_and_writes_are_summed_apart(ledger: Path) -> None:
+    turns = [
+        ModelTurn("", (ToolCall("c1", "get_invoice", {"invoice_id": "inv_10011"}),),
+                  tokens_in=1000, tokens_out=20, cached_in=0, cache_write_in=900),
+        ModelTurn(final(), (), tokens_in=1100, tokens_out=30, cached_in=900, cache_write_in=0),
+    ]
+    rec = run_ticket(a_ticket(), ScriptedModel(turns), BARE,
+                     chapter="t", repeat=0, budget_path=ledger)
+    assert (rec.tokens_in, rec.cached_in, rec.cache_write_in) == (2100, 900, 900)

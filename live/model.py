@@ -31,8 +31,10 @@ class ToolCall:
 class ModelTurn:
     """One model call's answer.
 
-    `tokens_in` is every input token the call was billed for, cached reads included;
-    `cached_in` is the part of it read from the prompt cache.
+    `tokens_in` is every input token the call was billed for: uncached input, cache
+    reads and cache writes together. `cached_in` is the part read from the prompt cache
+    and `cache_write_in` the part written to it, so the uncached remainder is
+    `tokens_in - cached_in - cache_write_in`. Each part has its own price.
     """
 
     text: str
@@ -40,6 +42,7 @@ class ModelTurn:
     tokens_in: int
     tokens_out: int
     cached_in: int
+    cache_write_in: int = 0
     raw: object = field(default=None, compare=False, repr=False)
 
 

@@ -68,16 +68,21 @@ def _messages(messages: list[dict[str, object]]) -> list[BaseMessage]:
 
 
 class HaikuModel:
-    def __init__(self, model: str = "claude-haiku-5-5", max_tokens: int = 4096) -> None:
+    def __init__(
+        self, model: str = "claude-haiku-5-5", max_tokens: int = 4096, max_retries: int = 2
+    ) -> None:
         key = os.environ.get(KEY_ENV, "")
         if not key:
             raise RuntimeError(f"{KEY_ENV} not set")
         self.name = model
+        #: The SDK's own retries on a failed call. Recorded on every run; Chapter 8's
+        #: measurement sets it to 0 so every provider failure is visible.
+        self.max_retries = max_retries
         settings: dict[str, Any] = {
             "model": model,
             "api_key": SecretStr(key),
             "max_tokens": max_tokens,
-            "max_retries": 2,
+            "max_retries": max_retries,
         }
         self._client = ChatAnthropic(**settings)
 
@@ -109,5 +114,6 @@ class HaikuModel:
             tokens_in=int(usage.get("input_tokens", 0)),
             tokens_out=int(usage.get("output_tokens", 0)),
             cached_in=int(details.get("cache_read", 0) or 0),
+            cache_write_in=int(details.get("cache_creation", 0) or 0),
             raw=reply,
         )
