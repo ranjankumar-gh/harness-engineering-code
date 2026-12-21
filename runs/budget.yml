@@ -1,0 +1,3 @@
+capped_model: claude-haiku-5-5
+cap: 200
+used: {}
