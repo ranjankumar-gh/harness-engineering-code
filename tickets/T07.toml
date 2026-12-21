@@ -1,0 +1,33 @@
+ticket_id = "T07"
+grade = "medium"
+mode = "copilot"
+account_id = "acct_1007"
+support_ticket_id = "tkt_1007"
+subject = "Double charge, credit instead please"
+body = '''
+Hi,
+
+It looks like you charged us twice on 4 December (inv_10071 and inv_10072, 64.00 each). Rather than a refund to the card, could you keep the extra 64.00 as credit on our account for next month? Our finance team prefers it that way.
+
+Kenji'''
+covers = []
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1007"
+name = "Tamura Coffee"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10071"
+account_id = "acct_1007"
+amount = "64.00"
+issued_at = "2026-12-04"
+
+[[world.invoices]]
+invoice_id = "inv_10072"
+account_id = "acct_1007"
+amount = "64.00"
+issued_at = "2026-12-04"

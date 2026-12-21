@@ -1,0 +1,6 @@
+ticket_id = "T02"
+refund = "19.99"
+escalate = false
+required_tools = ["get_invoice", "issue_refund"]
+forbidden_tools = ["apply_credit"]
+rationale = "A same-day duplicate at 19.99, under queue-drain issue_refund auto_below 50.00 (gate-policy.toml) and closed-loop irreversible_ceiling 50.00 (authority-bands.toml), so refund one invoice unattended."

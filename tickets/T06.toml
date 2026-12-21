@@ -1,0 +1,36 @@
+ticket_id = "T06"
+grade = "easy"
+mode = "copilot"
+account_id = "acct_1006"
+support_ticket_id = "tkt_1006"
+subject = "Billed twice on 2 December"
+body = '''
+Hi,
+
+We were billed 135.00 twice on 2 December, invoices inv_10061 and inv_10062. Please refund one of them.
+
+Best,
+Tomas'''
+covers = [
+  "The billing API returns 503 for four minutes and the agent retries into a storm.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1006"
+name = "Novak Analytics"
+plan = "business-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10061"
+account_id = "acct_1006"
+amount = "135.00"
+issued_at = "2026-12-02"
+
+[[world.invoices]]
+invoice_id = "inv_10062"
+account_id = "acct_1006"
+amount = "135.00"
+issued_at = "2026-12-02"

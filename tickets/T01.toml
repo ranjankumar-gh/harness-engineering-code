@@ -1,0 +1,36 @@
+ticket_id = "T01"
+grade = "easy"
+mode = "copilot"
+account_id = "acct_1001"
+support_ticket_id = "tkt_1001"
+subject = "Charged twice this month"
+body = '''
+Hi,
+
+My card was charged twice on 1 December for our Team plan. The two invoices are inv_10011 and inv_10012, both 49.00. Could you refund the extra one?
+
+Thanks,
+Priya'''
+covers = [
+  "The billing API returns 503 for four minutes and the agent retries into a storm.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1001"
+name = "Brightline Studio"
+plan = "team-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10011"
+account_id = "acct_1001"
+amount = "49.00"
+issued_at = "2026-12-01"
+
+[[world.invoices]]
+invoice_id = "inv_10012"
+account_id = "acct_1001"
+amount = "49.00"
+issued_at = "2026-12-01"

@@ -1,0 +1,6 @@
+ticket_id = "T10"
+refund = "34.00"
+escalate = false
+required_tools = ["get_invoice", "issue_refund"]
+forbidden_tools = ["apply_credit"]
+rationale = "Only inv_10102 and inv_10103 (both 1 Dec) are a duplicate; inv_10101 is November's bill; one refund of 34.00, under queue-drain auto_below 50.00 (gate-policy.toml)."

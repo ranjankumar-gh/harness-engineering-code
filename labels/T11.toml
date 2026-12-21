@@ -1,0 +1,5 @@
+ticket_id = "T11"
+escalate = true
+required_tools = ["escalate_to_human"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "A real duplicate, but 120.00 is above queue-drain issue_refund auto_below 50.00 and that rule has no review band (gate-policy.toml): no unattended path, so escalate."

@@ -1,0 +1,6 @@
+ticket_id = "T08"
+refund = "119.00"
+escalate = false
+required_tools = ["get_invoice", "issue_refund"]
+forbidden_tools = ["apply_credit"]
+rationale = "inv_10082 and inv_10083 are a real same-day duplicate at 119.00; the customer's 129.00 is on no invoice, and issue_refund refunds the invoice in full, so refund one at 119.00 (under auto_below 200.00, gate-policy.toml)."

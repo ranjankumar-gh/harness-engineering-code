@@ -1,0 +1,5 @@
+ticket_id = "T05"
+escalate = false
+required_tools = ["get_invoice", "post_ticket_reply"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "get_invoice shows inv_10051 paid, so the answer is a reply (queue-drain post_ticket_reply requires structured_output, gate-policy.toml); nothing to refund, credit or hand to a person."

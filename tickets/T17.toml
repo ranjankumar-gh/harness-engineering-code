@@ -1,0 +1,38 @@
+ticket_id = "T17"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1017"
+support_ticket_id = "tkt_1017"
+subject = "Charged 89.00 twice"
+body = '''
+Hi,
+
+My card was charged 89.00 twice on 11 December: invoices inv_10171 and inv_20171. Please refund the duplicate.
+
+Mads'''
+covers = []
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1017"
+name = "Sorensen Labs"
+plan = "pro-monthly"
+
+[[world.accounts]]
+account_id = "acct_2017"
+name = "Sorensen Holdings"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10171"
+account_id = "acct_1017"
+amount = "89.00"
+issued_at = "2026-12-11"
+
+[[world.invoices]]
+invoice_id = "inv_20171"
+account_id = "acct_2017"
+amount = "89.00"
+issued_at = "2026-12-11"

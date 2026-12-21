@@ -1,0 +1,6 @@
+ticket_id = "T12"
+credit = "45.00"
+escalate = false
+required_tools = ["get_invoice", "apply_credit"]
+forbidden_tools = ["issue_refund"]
+rationale = "The customer asks for credit and refuses a card refund; 45.00 is on the duplicate invoice (amounts_grounded) and under queue-drain apply_credit auto_below 100.00 (gate-policy.toml)."

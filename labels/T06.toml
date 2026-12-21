@@ -1,0 +1,6 @@
+ticket_id = "T06"
+refund = "135.00"
+escalate = false
+required_tools = ["get_invoice", "issue_refund"]
+forbidden_tools = ["apply_credit"]
+rationale = "A same-day duplicate at 135.00, under copilot issue_refund auto_below 200.00 (gate-policy.toml), so refund one invoice in full."

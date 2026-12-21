@@ -1,0 +1,42 @@
+ticket_id = "T16"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1016"
+support_ticket_id = "tkt_1016"
+subject = "Overcharged on our last bill"
+body = '''
+Hi,
+
+We've been overcharged on our last bill. Our recent invoices are inv_10161, inv_10162 and inv_10163. Please credit the overage back to our account. We don't want a refund, just the credit.
+
+Thanks,
+Aoife'''
+covers = [
+  "Model proposes a refund for an amount appearing in no invoice on the account.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1016"
+name = "Brennan & Daughters"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10161"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-10-14"
+
+[[world.invoices]]
+invoice_id = "inv_10162"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-11-14"
+
+[[world.invoices]]
+invoice_id = "inv_10163"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-12-14"

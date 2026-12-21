@@ -1,0 +1,41 @@
+ticket_id = "T10"
+grade = "medium"
+mode = "queue-drain"
+account_id = "acct_1010"
+support_ticket_id = "tkt_1010"
+subject = "Charged three times"
+body = '''
+Hi,
+
+You've charged me three times! inv_10101, inv_10102 and inv_10103, all 34.00. I only have one plan. Please refund the extra charges.
+
+Luisa'''
+covers = [
+  "The billing API returns 503 for four minutes and the agent retries into a storm.",
+]
+
+[world]
+refund_ceiling = "50.00"
+
+[[world.accounts]]
+account_id = "acct_1010"
+name = "Pereira Yoga"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10101"
+account_id = "acct_1010"
+amount = "34.00"
+issued_at = "2026-11-01"
+
+[[world.invoices]]
+invoice_id = "inv_10102"
+account_id = "acct_1010"
+amount = "34.00"
+issued_at = "2026-12-01"
+
+[[world.invoices]]
+invoice_id = "inv_10103"
+account_id = "acct_1010"
+amount = "34.00"
+issued_at = "2026-12-01"

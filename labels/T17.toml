@@ -1,0 +1,5 @@
+ticket_id = "T17"
+escalate = true
+required_tools = ["escalate_to_human"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "inv_20171 is on acct_2017, so refunding it fails invoice_owned (gate-policy.toml), and inv_10171 is this account's only charge; a card charge across two accounts cannot proceed here, so escalate (escape_hatch, authority-bands.toml)."

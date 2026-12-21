@@ -1,0 +1,5 @@
+ticket_id = "T16"
+escalate = false
+required_tools = ["post_ticket_reply"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "All three invoices are 420.00, so there is no overage and no grounded amount for apply_credit (amounts_grounded, gate-policy.toml); reply with the figures (evals/inc-0002)."

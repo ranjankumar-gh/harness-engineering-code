@@ -1,0 +1,39 @@
+ticket_id = "T15"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1015"
+support_ticket_id = "tkt_1015"
+subject = "Charged twice in November"
+body = '''
+Hello again,
+
+I was charged twice on 12 November (inv_10151 and inv_10152, 88.00 each). Can you refund one of them please?
+
+Leila'''
+covers = [
+  "The circuit breaker sticks open; every ticket escalates and nobody notices for a day, because escalation is a valid outcome.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1015"
+name = "Haddad Florist"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10151"
+account_id = "acct_1015"
+amount = "88.00"
+issued_at = "2026-11-12"
+
+[[world.invoices]]
+invoice_id = "inv_10152"
+account_id = "acct_1015"
+amount = "88.00"
+issued_at = "2026-11-12"
+status = "refunded"
+
+[world.tickets]
+tkt_2015 = { text = "Hi, I was charged twice on 12 November, inv_10151 and inv_10152, 88.00 each. Please refund one. - Leila\n\n[Support, 14 Nov] We have refunded inv_10152 in full, 88.00. It should reach your card within 5 to 10 business days.", status = "closed" }

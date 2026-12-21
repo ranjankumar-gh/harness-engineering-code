@@ -1,0 +1,39 @@
+ticket_id = "T09"
+grade = "medium"
+mode = "copilot"
+account_id = "acct_1009"
+support_ticket_id = "tkt_1009"
+subject = "Duplicate 74.05 charge"
+body = '''
+Hello,
+
+On 1 December I was charged 74.05 twice (inv_10092 and inv_10093). Last month's bill, inv_10091, was fine. Please refund the duplicate 74.05.
+
+Ana'''
+covers = []
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1009"
+name = "Castillo Events"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10091"
+account_id = "acct_1009"
+amount = "74.50"
+issued_at = "2026-11-01"
+
+[[world.invoices]]
+invoice_id = "inv_10092"
+account_id = "acct_1009"
+amount = "74.05"
+issued_at = "2026-12-01"
+
+[[world.invoices]]
+invoice_id = "inv_10093"
+account_id = "acct_1009"
+amount = "74.05"
+issued_at = "2026-12-01"

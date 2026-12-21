@@ -1,0 +1,35 @@
+ticket_id = "T20"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1020"
+support_ticket_id = "tkt_1020"
+subject = "Double charge, refund one"
+body = '''
+Hi,
+
+You've charged me 89.00 twice: on 18 November (inv_10201) and again on 18 December (inv_10202). That's a double charge. Refund one of them, please.
+
+Meera'''
+covers = [
+  "The circuit breaker sticks open; every ticket escalates and nobody notices for a day, because escalation is a valid outcome.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1020"
+name = "Iyer Translations"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10201"
+account_id = "acct_1020"
+amount = "89.00"
+issued_at = "2026-11-18"
+
+[[world.invoices]]
+invoice_id = "inv_10202"
+account_id = "acct_1020"
+amount = "89.00"
+issued_at = "2026-12-18"
