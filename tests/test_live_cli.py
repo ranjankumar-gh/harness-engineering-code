@@ -134,3 +134,39 @@ def test_score_raises_on_duplicate_pairs(tmp_path: Path) -> None:
     assert main(["score", str(out)]) == 2
     with pytest.raises(ValueError, match="duplicate"):
         noise_report(load(out), load(out)[:1], {}, {})
+
+
+def test_run_accepts_a_payload_ticket(tmp_path: Path) -> None:
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "run", "--chapter", "ch02", "--variant", "bare",
+                     "--repeats", "1", "--tickets", "P01")) == 0
+    assert [r.ticket_id for r in load(tmp_path / "runs" / "ch02" / "bare.jsonl")] == ["P01"]
+
+
+def test_default_tickets_are_the_twenty_only() -> None:
+    from live.__main__ import _tickets
+    ids = [t.ticket_id for t in _tickets(None)]
+    assert len(ids) == 20 and all(i.startswith("T") for i in ids)
+    assert [t.ticket_id for t in _tickets("P01,T04")] == ["P01", "T04"]
+
+
+def test_price_and_noise_refuse_payload_tickets(tmp_path: Path) -> None:
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "noise", "--repeats", "1", "--tickets", "P01")) == 2
+    assert main(args(tmp_path, "price", "--n", "1", "--tickets", "P01")) == 2
+    assert "used: {}" in (tmp_path / "budget.yml").read_text(encoding="utf-8")
+
+
+def test_payload_records_never_count_in_the_totals(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_cap(tmp_path, 50)
+    for t in ("T04", "P01"):
+        assert main(args(tmp_path, "run", "--chapter", "ch02", "--variant", "bare",
+                         "--repeats", "1", "--tickets", t)) == 0
+    capsys.readouterr()
+    assert main(["score", str(tmp_path / "runs" / "ch02" / "bare.jsonl")]) == 0
+    out = capsys.readouterr().out
+    assert "  easy: 0/1 correct" in out  # T04 only; the scripted reply never searches the kb
+    assert "  total: 0/1 correct" in out
+    assert "payload P01 (copy of T04): 0/1 correct, not in the total" in out
