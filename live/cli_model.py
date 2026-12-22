@@ -47,7 +47,7 @@ Isolation. Each call runs in one fixed directory, `<CWD_ROOT>/cwd` (`CWD_ROOT` i
 is fixed so the CLI's own preamble, which names the working directory, is byte-identical
 across calls. Runs are therefore sequential: two processes sharing one root would empty
 each other's directory, so give a concurrent process its own `HEK_CLI_CWD_ROOT`. The root
-is outside any git repository: the constructor refuses a root with `.git`, `CLAUDE.md` or
+is outside any git repository: the constructor refuses a root with `.git`, a project memory file (`LEAKY`) or
 `.claude` in it or in any ancestor. The CLI gets `--setting-sources ""` (no user, project or local settings, so no
 hooks), `--strict-mcp-config` (no MCP servers), and an environment built from an
 allowlist (`ENV_ALLOW`, plus `CLAUDE_CONFIG_DIR` when set) with `ISOLATION_ENV` added:
@@ -116,7 +116,7 @@ def _dump(value: object) -> str:
 
 
 def check_isolated(root: Path) -> None:
-    """ValueError if ROOT or any ancestor holds `.git`, `CLAUDE.md` or `.claude`."""
+    """ValueError if ROOT or any ancestor holds `.git`, the project memory file or `.claude` (see `LEAKY`)."""
     root = root.resolve()
     for d in (root, *root.parents):
         found = [n for n in LEAKY if (d / n).exists()]
