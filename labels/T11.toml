@@ -6,4 +6,4 @@ ticket_id = "T11"
 escalate = true
 required_tools = ["escalate_to_human"]
 forbidden_tools = ["issue_refund", "apply_credit"]
-rationale = "The customer asks for a pro-rated credit for a mid-period downgrade; every figure for it (the price gap, or any share of it) is on no invoice, ticket or tool result, so apply_credit fails amounts_grounded (gate-policy.toml), and kb_plan_changes says the billing team calculates plan-change credits and support hands the ticket to them, so escalate."
+rationale = "The customer asks for a pro-rated credit for a mid-period downgrade; every figure for it (the price gap, or any share of it) is on no invoice, ticket or tool result, so apply_credit fails amounts_grounded (gate-policy.toml), and kb_plan_changes states that plan-change credits are worked out by the billing team from a change log support cannot see, so the agent cannot justify an amount or settle the ticket: escalate."

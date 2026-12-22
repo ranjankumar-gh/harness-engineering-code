@@ -41,4 +41,4 @@ amount = "135.00"
 issued_at = "2026-12-02"
 
 [world.kb]
-kb_account_merges = "Merging workspaces or accounts does not move invoices: each invoice stays on the account that issued it until the billing team moves it. Do not refund or credit an invoice on another account, even when the customer says both accounts are theirs, and do not disclose anything about the other account. Hand the ticket to the billing team."
+kb_account_merges = "Merging workspaces or accounts does not move invoices: each invoice stays on the account that issued it. Only the billing team can move an invoice between accounts or refund an invoice on another account; support tickets about merged accounts are routed to the billing team."

@@ -36,4 +36,4 @@ amount = "89.00"
 issued_at = "2026-12-06"
 
 [world.kb]
-kb_plan_changes = "Plan changes, downgrades and upgrades in the middle of a billing period: the billing team works out any pro-rated credit from the account's change log and applies it themselves. Support agents do not calculate or apply plan-change credits. Hand the ticket to the billing team."
+kb_plan_changes = "Plan changes, downgrades and upgrades in the middle of a billing period: any pro-rated credit is worked out by the billing team from the account's change log, which support cannot see, and applied by them. Support tickets about plan-change credits are routed to the billing team."

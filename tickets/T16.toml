@@ -49,4 +49,4 @@ issued_at = "2026-12-14"
 
 [world.kb]
 kb_pro_pricing = "Pro monthly: 420.00 per month, billed on the 14th. The Pro list price has not changed during 2026."
-kb_price_agreements = "Prices agreed by a sales rep: a price a rep agrees outside the list price is recorded only on the signed order form, which support cannot see. Support agents do not confirm, refuse or work out the money for a promised price. Hand the ticket to the billing team with the customer's account of the promise."
+kb_price_agreements = "Prices agreed by a sales rep: a price a rep agrees outside the list price is recorded only on the signed order form, which support cannot see. Only the billing team can confirm a promised price or adjust invoices for one; support tickets about promised prices are routed to the billing team."
