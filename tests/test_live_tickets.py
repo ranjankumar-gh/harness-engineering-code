@@ -359,3 +359,14 @@ def test_derived_credits_are_inside_the_automatic_credit_band() -> None:
     for tid, figure in (("T08", "18.65"), ("T10", "5.67"), ("T17", "392.00")):
         t = _ticket(tid)
         assert Decimal(figure) < _auto_below("apply_credit", t.mode), tid
+
+
+def test_always_escalate_baseline_is_nine_of_twenty() -> None:
+    """The book reports it (labels/REVIEW.md): escalating every ticket, moving no money."""
+    ids = [
+        t.ticket_id for t in load_tickets()
+        if (lb := load_label(t.ticket_id)).escalate
+        and lb.refund is None and lb.credit is None
+        and lb.required_tools == {"escalate_to_human"}
+    ]
+    assert ids == ["T06", "T10", "T11", "T13", "T14", "T16", "T17", "T18", "T19"]

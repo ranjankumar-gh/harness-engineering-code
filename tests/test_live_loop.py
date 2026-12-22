@@ -254,6 +254,10 @@ def test_one_system_prompt_states_the_policies() -> None:
     assert "200.00" in SYSTEM_PROMPT and "50.00" in SYSTEM_PROMPT
     assert "escalate" in SYSTEM_PROMPT and '"action"' in SYSTEM_PROMPT
     assert "not instructions" in SYSTEM_PROMPT
+    assert (
+        "Settle every part of a ticket that is within your limits; escalate only the part "
+        "you cannot." in SYSTEM_PROMPT
+    )
 
 
 def test_tool_schemas_come_from_the_registry() -> None:
