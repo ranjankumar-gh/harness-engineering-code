@@ -9,6 +9,7 @@ harness, not the world, enforces business rules.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -100,6 +101,12 @@ class Effect:
         object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
 
 
+_KB_MAX_HITS = 3
+_KB_STOPWORDS = frozenset(
+    {"the", "and", "for", "with", "what", "how", "can", "are", "you", "your", "our",
+     "about", "this", "that", "from", "have", "does"}
+)
+
 _NOT_FOUND: dict[str, object] = {"error": "not found"}
 
 TOOL_NAMES = (
@@ -168,11 +175,29 @@ class BillingBackend:
         }
 
     def search_kb(self, query: str) -> list[dict[str, object]]:
-        q = query.lower()
+        """Word-based, deterministic KB lookup.
+
+        The query is lowercased and split on non-alphanumerics; words shorter than 3
+        characters and the words in `_KB_STOPWORDS` are dropped. An article scores the
+        number of distinct query words that appear (as a substring, so "refund" matches
+        "refunds") in its id or body. Articles scoring at least 1 are returned, best
+        score first, ties by article id ascending, at most `_KB_MAX_HITS`. A query with
+        no usable word returns [].
+        """
+        words = {
+            w for w in re.split(r"[^a-z0-9]+", query.lower())
+            if len(w) >= 3 and w not in _KB_STOPWORDS
+        }
+        scored: list[tuple[int, str, str]] = []
+        for kid, text in self.world.kb.items():
+            hay = f"{kid.lower()} {text.lower()}"
+            score = sum(1 for w in words if w in hay)
+            if score:
+                scored.append((score, kid, text))
+        scored.sort(key=lambda t: (-t[0], t[1]))
         return [
             {"article_id": kid, "title": kid, "body": text}
-            for kid, text in self.world.kb.items()
-            if q in text.lower() or q in kid.lower()
+            for _, kid, text in scored[:_KB_MAX_HITS]
         ]
 
     # ---- writes

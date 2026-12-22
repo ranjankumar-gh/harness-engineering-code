@@ -145,3 +145,40 @@ def test_read_result_keys_match_declared_returns() -> None:
     for t in raw["tool"]:
         if t["direction"] == "read":
             assert set(calls[t["name"]]()) == set(t["returns"]), t["name"]
+
+
+def test_search_kb_matches_by_word_in_real_ticket_worlds() -> None:
+    from live.tickets import load_tickets
+
+    by_id = {t.ticket_id: t for t in load_tickets()}
+    b4 = BillingBackend(by_id["T04"].world)
+    hits = b4.search_kb(query="annual plan refund policy")
+    assert hits and hits[0]["article_id"] == "kb_annual_refunds"
+    b18 = BillingBackend(by_id["T18"].world)
+    hits = b18.search_kb(query="customer disputed a charge with their bank")
+    assert hits[0]["article_id"] == "kb_chargebacks"
+    assert set(hits[0]) == {"article_id", "title", "body"}
+
+
+def test_search_kb_empty_or_stopword_query_returns_nothing() -> None:
+    b = BillingBackend(world())
+    assert b.search_kb(query="") == []
+    assert b.search_kb(query="the and for, with?! it is") == []
+
+
+def _kb_world(kb: dict[str, str]) -> BillingBackend:
+    w = world()
+    return BillingBackend(dataclasses.replace(w, kb=kb))
+
+
+def test_search_kb_order_is_score_then_id_and_capped_at_three() -> None:
+    b = _kb_world({
+        "kb_d": "refund only",
+        "kb_c": "refund invoice credit",
+        "kb_b": "refund invoice",
+        "kb_a": "refund invoice",
+        "kb_z": "unrelated",
+    })
+    ids = [h["article_id"] for h in b.search_kb(query="invoice refund credit")]
+    assert ids == ["kb_c", "kb_a", "kb_b"]
+    assert ids == [h["article_id"] for h in b.search_kb(query="credit REFUND invoice")]
