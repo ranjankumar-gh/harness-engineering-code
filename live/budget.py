@@ -10,13 +10,31 @@ record, but not capped.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 BUDGET = Path(__file__).resolve().parents[1] / "runs" / "budget.yml"
 DEFAULT = {"capped_model": "claude-haiku-5-5", "cap": 200, "used": {}}
+
+
+def _parse(text: str) -> Any:
+    """Read the budget file. PyYAML comes with the `live` extra; without it the file can
+    only be the JSON this module writes then, which is YAML too, so the offline examples
+    that replay the loop through a temporary budget need no extra."""
+    try:
+        import yaml
+    except ImportError:
+        return json.loads(text) if text.strip() else None
+    return yaml.safe_load(text)
+
+
+def _dump(data: dict[str, Any]) -> str:
+    try:
+        import yaml
+    except ImportError:
+        return json.dumps(data, indent=2) + "\n"
+    return yaml.safe_dump(data, sort_keys=False)
 
 
 class BudgetExceeded(RuntimeError):
@@ -26,7 +44,7 @@ class BudgetExceeded(RuntimeError):
 def load(path: Path = BUDGET) -> dict[str, Any]:
     if not path.exists():
         return {**DEFAULT, "used": {}}
-    data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    data: dict[str, Any] = _parse(path.read_text(encoding="utf-8")) or {}
     data.setdefault("used", {})
     return data
 
@@ -48,5 +66,5 @@ def charge(model: str, n: int = 1, path: Path = BUDGET) -> int:
         )
     b["used"][model] = used + n
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(b, sort_keys=False), encoding="utf-8", newline="\n")
+    path.write_text(_dump(b), encoding="utf-8", newline="\n")
     return int(b["cap"]) - int(b["used"].get(b["capped_model"], 0))
