@@ -1,7 +1,8 @@
 # The repair ladder for the billing support agent.
 #
-# Rungs are tried in order. Each one uses more information than the last and costs more,
-# which is why the order is fixed and the file may only omit rungs, never reorder them.
+# Rungs are tried in order. Each one uses more information than the last and gives up more
+# of the original answer, which is why the order is fixed and the file may only omit rungs,
+# never reorder them.
 #
 # The deterministic rung is free and needs no model call. It handles the failures that
 # change the shape of an answer without changing the answer: a fenced block, a trailing

@@ -63,7 +63,7 @@ def test_a_ladder_without_a_defer_rung_is_refused(tmp_path: Path) -> None:
 
 
 def test_rungs_out_of_order_are_refused(tmp_path: Path) -> None:
-    """The order is not a preference: each rung costs more than the one before it."""
+    """The order is not a preference: each rung gives up more of the answer than the last."""
     path = tmp_path / "bad.toml"
     path.write_text(
         '[[step]]\nrung = "reask"\nmax_attempts = 2\n\n'
