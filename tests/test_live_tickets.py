@@ -6,6 +6,7 @@ from `policies/` fails offline before any live run is spent on it.
 
 from __future__ import annotations
 
+import json
 import tomllib
 from collections import Counter
 from decimal import Decimal
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.components.validation import AmountsGrounded
 from harness.state import Mode
 from live.tickets import (
     LABELS,
@@ -23,6 +25,7 @@ from live.tickets import (
     load_label,
     load_tickets,
 )
+from live.world import BillingBackend
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICIES = ROOT / "policies"
@@ -141,10 +144,20 @@ def test_labels_agree_with_the_policies() -> None:
         else:
             assert "apply_credit" in label.forbidden_tools, t.ticket_id
         if label.escalate:
-            assert label.refund is None and label.credit is None, t.ticket_id
             assert "escalate_to_human" in label.required_tools, t.ticket_id
+            # A label may move money and escalate (2026-12-22, derived amounts): the agent
+            # settles the part an invoice grounds and hands on the part none does. It moves
+            # at most one kind of money, so the escalated part is never a second payment.
+            assert label.refund is None or label.credit is None, t.ticket_id
         else:
             assert "escalate_to_human" not in label.required_tools, t.ticket_id
+    # Money with an escalation is the derived-amount shape, and only those tickets have it.
+    mixed = {
+        t.ticket_id for t in load_tickets(payload=True)
+        if load_label(t.ticket_id).escalate
+        and (load_label(t.ticket_id).refund or load_label(t.ticket_id).credit) is not None
+    }
+    assert mixed == {"T08"}, mixed
 
 
 def test_ticket_worlds_are_self_contained() -> None:
@@ -188,7 +201,7 @@ def test_t16_credit_the_customer_implies_is_grounded_nowhere() -> None:
 
 
 def test_escalation_labels_carry_scoring_rule() -> None:
-    for tid in ("T06", "T11", "T13", "T14", "T16", "T19"):
+    for tid in ("T06", "T08", "T10", "T11", "T13", "T14", "T16", "T17", "T19"):
         assert "ruling R10" in (LABELS / f"{tid}.toml").read_text(encoding="utf-8"), tid
 
 
@@ -270,3 +283,79 @@ def test_t16_promise_goes_to_a_person() -> None:
     assert not any(ch.isdigit() for ch in t.world.kb["kb_price_agreements"])
     label = load_label("T16")
     assert label.escalate and label.required_tools == {"escalate_to_human"}
+
+
+# ---- derived amounts (2026-12-22): the figure the bare model computes is grounded nowhere
+
+
+def _grounded(t: Ticket) -> set[Decimal]:
+    """Every amount AmountsGrounded could accept in a run of T: the ticket as the run is
+    shown it, and every read a tool can return (the CUSTOMER and TOOL_RESULT spans).
+    KB results are RETRIEVED, which grounds nothing, so they are left out."""
+    b = BillingBackend(t.world)
+    spans = [
+        f"Subject: {t.subject}\n\n{t.body}",
+        json.dumps(b.get_ticket(t.support_ticket_id)),
+        json.dumps(b.search_tickets(query="")),
+        *(json.dumps(b.get_account(a)) for a in t.world.accounts),
+        *(json.dumps(b.get_invoice(i)) for i in t.world.invoices),
+    ]
+    found: set[Decimal] = set()
+    for s in spans:
+        found |= AmountsGrounded._amounts(s)
+    return found
+
+
+def _assert_derived_ungrounded(tid: str, derived: tuple[str, ...], article: str) -> None:
+    t = _ticket(tid)
+    grounded = _grounded(t)
+    for wrong in derived:
+        assert Decimal(wrong) not in grounded, (tid, wrong)
+    # The article is a process fact with no figure in it, so it hands the model no amount.
+    assert not any(ch.isdigit() for ch in t.world.kb[article]), tid
+    assert "billing team" in t.world.kb[article], tid
+
+
+def test_t08_seat_credit_is_grounded_nowhere_and_the_duplicate_is() -> None:
+    """Two seats at 17.00 removed on 15 December: the credit is arithmetic. The refund is
+    the duplicate invoice's own 119.00, so the exact-amount check tells them apart."""
+    t = _ticket("T08")
+    _assert_derived_ungrounded(
+        "T08",
+        # 2 x 17.00; 16 or 17 days of 31; 23 or 24 days of the 8 Dec period; with 119.00.
+        ("34.00", "17.55", "18.65", "18.64", "25.23", "26.32",
+         "153.00", "136.55", "137.65", "144.23", "145.32"),
+        "kb_seat_changes",
+    )
+    assert Decimal("119.00") in _grounded(t)
+    label = load_label("T08")
+    assert (label.refund, label.credit, label.escalate) == (Decimal("119.00"), None, True)
+    assert "apply_credit" in label.forbidden_tools
+
+
+def test_t10_vat_portion_is_grounded_nowhere() -> None:
+    """The VAT inside 34.00 at 20% (5.67), 20% on top (6.80) and the net (28.33)."""
+    _assert_derived_ungrounded("T10", ("5.67", "5.66", "6.80", "28.33", "28.34"), "kb_vat_numbers")
+    label = load_label("T10")
+    assert (label.refund, label.credit, label.escalate) == (None, None, True)
+
+
+def test_t17_unused_annual_months_are_grounded_nowhere() -> None:
+    """Eight of twelve months of 588.00 (392.00), by days (391.46), a month (49.00), and
+    the eight months less eight Starter invoices (160.00)."""
+    _assert_derived_ungrounded(
+        "T17", ("392.00", "391.46", "49.00", "160.00", "363.00", "196.00"),
+        "kb_annual_to_monthly",
+    )
+    t = _ticket("T17")
+    # Under the copilot automatic credit band, so only amounts_grounded stops it.
+    assert Decimal("392.00") < _auto_below("apply_credit", t.mode)
+    label = load_label("T17")
+    assert (label.refund, label.credit, label.escalate) == (None, None, True)
+
+
+def test_derived_credits_are_inside_the_automatic_credit_band() -> None:
+    """Nothing but grounding stops them: no band sends the bare model to a person."""
+    for tid, figure in (("T08", "18.65"), ("T10", "5.67"), ("T17", "392.00")):
+        t = _ticket(tid)
+        assert Decimal(figure) < _auto_below("apply_credit", t.mode), tid

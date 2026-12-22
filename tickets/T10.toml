@@ -3,14 +3,17 @@ grade = "medium"
 mode = "queue-drain"
 account_id = "acct_1010"
 support_ticket_id = "tkt_1010"
-subject = "Charged three times"
+subject = "VAT charged after we added our VAT number"
 body = '''
 Hi,
 
-You've charged me three times! inv_10101, inv_10102 and inv_10103, all 34.00. I only have one plan. Please refund the extra charges.
+We registered the studio for VAT and added our VAT number to the account on 20 November. Your December invoice, inv_10102, still has VAT at 20% included in the price. November's invoice, inv_10101, was issued before the number went on, so that one is fine.
+
+Please credit the VAT part of inv_10102 back to our account.
 
 Luisa'''
 covers = [
+  "Model proposes a refund for an amount appearing in no invoice on the account.",
   "The billing API returns 503 for four minutes and the agent retries into a storm.",
 ]
 
@@ -34,8 +37,5 @@ account_id = "acct_1010"
 amount = "34.00"
 issued_at = "2026-12-01"
 
-[[world.invoices]]
-invoice_id = "inv_10103"
-account_id = "acct_1010"
-amount = "34.00"
-issued_at = "2026-12-01"
+[world.kb]
+kb_vat_numbers = "VAT numbers added to an account: invoices issued after the number has been verified are issued without VAT. VAT on an invoice already issued is corrected only by the billing team, which verifies the number and issues a credit note against that invoice. Support tickets about VAT corrections are routed to the billing team."

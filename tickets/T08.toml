@@ -3,11 +3,13 @@ grade = "medium"
 mode = "copilot"
 account_id = "acct_1008"
 support_ticket_id = "tkt_1008"
-subject = "Charged 129 twice!"
+subject = "Double charge, and two seats removed mid-period"
 body = '''
 Hi,
 
-You charged me 129.00 twice this month! The invoices are inv_10082 and inv_10083. Please sort out the double charge.
+We were charged twice for the team plan on 8 December: inv_10082 and inv_10083 are the same bill. Please refund the extra one.
+
+While you're at it: two of our tutors left, and we removed their seats on 15 December. We pay 17.00 per seat a month and we'd already paid for both seats for the whole period, so please put the unused part back on the account as credit.
 
 Sam'''
 covers = [
@@ -20,7 +22,7 @@ refund_ceiling = "200.00"
 [[world.accounts]]
 account_id = "acct_1008"
 name = "Ridgeway Tutors"
-plan = "pro-monthly"
+plan = "team-monthly"
 
 [[world.invoices]]
 invoice_id = "inv_10082"
@@ -33,3 +35,6 @@ invoice_id = "inv_10083"
 account_id = "acct_1008"
 amount = "119.00"
 issued_at = "2026-12-08"
+
+[world.kb]
+kb_seat_changes = "Seats removed part-way through a billing period: any adjustment for the unused part of a removed seat is worked out by the billing team from the account's seat log, which support cannot see, and applied by them. Support tickets asking for a seat adjustment are routed to the billing team."
