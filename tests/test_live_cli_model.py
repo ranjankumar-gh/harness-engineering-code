@@ -126,14 +126,27 @@ def test_tool_call_reply_becomes_tool_calls(model: ClaudeCliModel,
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert call["input"] == render_transcript(MESSAGES)
     assert call["encoding"] == "utf-8" and call.get("shell", False) is False
-    assert Path(call["cwd"]).parent == cli_model.CWD_ROOT
-    assert call["cwd_empty"] and not Path(call["cwd"]).exists()  # removed after the call
+    assert Path(call["cwd"]) == cli_model.CWD_ROOT / "cwd"  # fixed: identical preamble
+    assert call["cwd_empty"]
     for var in ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
                 "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "CLAUDE_CODE_DISABLE_CURRENT_DATE"):
         assert call["env"][var] == "1"
     assert argv[argv.index("--max-turns") + 1] == "1"
     assert turn.duration_api_ms == 812 and turn.protocol_miss is False
     assert argv[argv.index("--system-prompt") + 1] == render_system(MESSAGES, TOOLS)
+
+
+def test_fixed_cwd_is_emptied_before_each_call(model: ClaudeCliModel,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = install(monkeypatch, FakeRun(reply("a"), reply("b")))
+    stale = cli_model.CWD_ROOT / "cwd"
+    stale.mkdir(parents=True)
+    (stale / "CLAUDE.md").write_text("left over", encoding="utf-8")
+    model.invoke(MESSAGES, TOOLS)
+    (stale / "junk.txt").write_text("x", encoding="utf-8")
+    model.invoke(MESSAGES, TOOLS)
+    assert [c["cwd"] for c in fake.calls] == [stale, stale]
+    assert all(c["cwd_empty"] for c in fake.calls)
 
 
 def test_several_calls_and_ids_by_turn(model: ClaudeCliModel,

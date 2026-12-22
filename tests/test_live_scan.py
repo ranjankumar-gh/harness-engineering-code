@@ -113,3 +113,42 @@ def test_env_value_is_stripped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv(ENV, f"  {val}\n")
     plant(tmp_path, "a.jsonl", f'{{"t": "{val}"}}\n')
     assert len(scan([tmp_path / "runs"])) == 1
+
+
+def test_email_on_unknown_domain_flagged_never_shown(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    address = "someone" + "@" + "".join(["mail", "box", "-real"]) + ".net"
+    f = plant(tmp_path, "a.jsonl", json.dumps({"reply": f"Write to {address} today"}) + "\n")
+    findings = scan([tmp_path / "runs"])
+    assert findings == [f"{f}:1: email address (domain not allowlisted)"]
+    assert main([str(f.parent)]) == 1
+    out = capsys.readouterr()
+    assert address not in out.out + out.err and "mailbox-real" not in out.out + out.err
+
+
+def test_reserved_and_world_domains_allowed(tmp_path: Path) -> None:
+    from live.scan import world_domains
+
+    plant(tmp_path, "a.jsonl", json.dumps({"r": "a@example.com b@billing.example.org "
+                                                "c@shop.test d@x.invalid"}) + "\n")
+    assert scan([tmp_path / "runs"]) == []
+    world = tmp_path / "world"
+    world.mkdir()
+    (world / "T99.toml").write_text('body = "from c@acme-billing.co"\n', encoding="utf-8")
+    assert world_domains([world]) == frozenset({"acme-billing.co"})
+
+
+def test_real_tickets_and_labels_scan_clean() -> None:
+    from live.scan import ROOT
+
+    tickets, labels = ROOT / "tickets", ROOT / "labels"
+    as_scanned = [f for d in (tickets, labels) for f in d.rglob("*") if f.is_file()]
+    assert as_scanned
+    import live.scan as sc
+
+    old = sc.SUFFIXES
+    try:
+        sc.SUFFIXES = old | {f.suffix for f in as_scanned}  # include .toml for this check
+        assert scan([tickets, labels]) == []
+    finally:
+        sc.SUFFIXES = old

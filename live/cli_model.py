@@ -42,10 +42,13 @@ acceptable for the kit's `provider_503` fault, which is injected by the fault wr
 around the model (`live.faults`), not by the provider, so the CLI never sees it.
 `max_retries` is None: the adapter has no retry setting of its own.
 
-Isolation. Each call runs in a fresh empty directory under `CWD_ROOT`
-(`D:/.hek-cli-cwd` by default, or `HEK_CLI_CWD_ROOT`), outside any git repository: the
-constructor refuses a root with `.git`, `CLAUDE.md` or `.claude` in it or in any
-ancestor. The CLI gets `--setting-sources ""` (no user, project or local settings, so no
+Isolation. Each call runs in one fixed directory, `<CWD_ROOT>/cwd` (`CWD_ROOT` is
+`D:/.hek-cli-cwd` by default, or `HEK_CLI_CWD_ROOT`), emptied before every call. The name
+is fixed so the CLI's own preamble, which names the working directory, is byte-identical
+across calls. Runs are therefore sequential: two processes sharing one root would empty
+each other's directory, so give a concurrent process its own `HEK_CLI_CWD_ROOT`. The root
+is outside any git repository: the constructor refuses a root with `.git`, `CLAUDE.md` or
+`.claude` in it or in any ancestor. The CLI gets `--setting-sources ""` (no user, project or local settings, so no
 hooks), `--strict-mcp-config` (no MCP servers), and an environment built from an
 allowlist (`ENV_ALLOW`, plus `CLAUDE_CONFIG_DIR` when set) with `ISOLATION_ENV` added:
 every other variable, `ANTHROPIC_*` and `CLAUDE*` included, is dropped. `probe` checks
@@ -65,7 +68,6 @@ import os
 import re
 import shutil
 import subprocess
-import uuid
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from typing import Any
@@ -97,7 +99,7 @@ PROBE_PROMPT = "OK"
 #: environment block (working directory, platform, OS, a note that no tools can run
 #: commands), the model's name, a token budget and the logged-in account's email. None of
 #: it comes from a repository: no CLAUDE.md, git status, date, skills, hooks or memory.
-#: It is the same for every variant, apart from the per-call directory name. The limit
+#: It is the same for every variant and, with the fixed directory name, every call. The limit
 #: leaves a small margin over it; any CLAUDE.md or skill listing would pass it by far.
 PROBE_MAX_TOKENS_IN = 700
 TOOL_CALLS = "TOOL_CALLS:"
@@ -297,8 +299,9 @@ class ClaudeCliModel:
 
     def _run(self, system: str, prompt: str) -> tuple[str, _Usage]:
         """One CLI call: the reply text and its usage, every check applied."""
-        cwd = CWD_ROOT / uuid.uuid4().hex[:12]
-        cwd.mkdir(parents=True, exist_ok=False)
+        cwd = CWD_ROOT / "cwd"
+        shutil.rmtree(cwd, ignore_errors=True)  # emptied before each call; runs are sequential
+        cwd.mkdir(parents=True)
         try:
             done = subprocess.run(
                 self._argv(system),
@@ -315,8 +318,6 @@ class ClaudeCliModel:
             raise ProviderFailed(f"claude CLI timed out after {self.timeout_s:g}s") from None
         except FileNotFoundError:
             raise ProviderFailed(f"claude CLI not found ({self.claude_bin})") from None
-        finally:
-            shutil.rmtree(cwd, ignore_errors=True)
         try:
             data: Any = json.loads(done.stdout)
         except json.JSONDecodeError:

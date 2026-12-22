@@ -9,6 +9,13 @@ files. Flags `sk-ant-` keys, `Bearer ` tokens, `x-api-key` headers, `"api_key"` 
 Placeholder values (`<...>`, REDACTED, `***`, `...`, empty, under 16 characters or with spaces)
 and prose such as "Bearer authentication" are not findings.
 
+Also flags any email address whose domain is not allowlisted, because the CLI puts the
+logged-in account's email in every prompt and a model could echo it into a published
+record. The allowlist is built at scan time: every domain of an address in `tickets/` or
+`labels/` (the fictional world; today they hold none) plus the RFC 2606 reserved names
+(`example.com`, `example.net`, `example.org` and anything under `.example`, `.test`,
+`.invalid`, `.localhost`), subdomains included. The finding never shows the address.
+
 The pattern checks always run. The env-value check works only if the committer's shell exports
 INQUEST_ANTHROPIC_API_KEY (the pre-commit hook inherits that shell's environment). A finding is `path:line: kind`; it never
 contains the secret. For `sk-ant-` keys it may show the first 6 characters and an ellipsis.
@@ -24,6 +31,16 @@ from pathlib import Path
 
 ENV_VAR = "INQUEST_ANTHROPIC_API_KEY"
 SUFFIXES = {".jsonl", ".json", ".md"}
+ROOT = Path(__file__).resolve().parents[1]
+#: Where the fictional world's addresses live; their domains are allowlisted at scan time.
+WORLD_DIRS = (ROOT / "tickets", ROOT / "labels")
+#: RFC 2606 reserved domains and top-level names: never a real person's address.
+RESERVED_DOMAINS = frozenset({"example.com", "example.net", "example.org"})
+RESERVED_TLDS = frozenset({"example", "test", "invalid", "localhost"})
+EMAIL_FINDING = "email address (domain not allowlisted)"
+_EMAIL = re.compile(
+    r"[A-Za-z0-9._%+\-]+@(?P<d>[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,})"
+)
 
 _Q = r"""\\?["']"""  # a quote, optionally backslash-escaped (JSON nested in a string value)
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -43,6 +60,30 @@ def _real(kind: str, value: str) -> bool:
     return len(value) >= 16 and " " not in value and not _PLACEHOLDER.search(value)
 
 
+def world_domains(dirs: Iterable[Path] = WORLD_DIRS) -> frozenset[str]:
+    """Every email domain used in DIRS (all text files, recursively), lower-cased."""
+    found: set[str] = set()
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for f in sorted(d.rglob("*")):
+            if not f.is_file():
+                continue
+            raw = f.read_bytes()
+            if b"\x00" in raw:
+                continue
+            found.update(m.group("d").lower()
+                         for m in _EMAIL.finditer(raw.decode("utf-8", errors="replace")))
+    return frozenset(found)
+
+
+def _allowed(domain: str, allow: frozenset[str]) -> bool:
+    domain = domain.lower()
+    if domain.rsplit(".", 1)[-1] in RESERVED_TLDS:
+        return True
+    return any(domain == a or domain.endswith("." + a) for a in allow | RESERVED_DOMAINS)
+
+
 def _files(paths: Iterable[Path]) -> Iterator[Path]:
     for p in paths:
         if p.is_dir():
@@ -55,6 +96,7 @@ def scan(paths: Iterable[Path]) -> list[str]:
     env = os.environ.get(ENV_VAR, "").strip()
     env = env if len(env) >= 8 else ""
     findings: list[str] = []
+    allow = world_domains()
     plist = list(paths)
     for p in plist:
         if not p.exists():
@@ -70,6 +112,8 @@ def scan(paths: Iterable[Path]) -> list[str]:
                         continue
                     shown = f"{kind} ({m.group()[:6]}\u2026)" if kind == "sk-ant- key" else kind
                     findings.append(f"{f}:{n}: {shown}")
+            if any(not _allowed(m.group("d"), allow) for m in _EMAIL.finditer(line)):
+                findings.append(f"{f}:{n}: {EMAIL_FINDING}")
             if env and env in line:
                 findings.append(f"{f}:{n}: {ENV_VAR} value")
     return findings
@@ -83,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     for line in findings:
         print(line, file=sys.stderr)
     if findings:
-        print(f"live.scan: {len(findings)} possible secret(s); nothing was committed.", file=sys.stderr)
+        print(f"live.scan: {len(findings)} possible secret(s) or address(es); nothing was "
+              "committed.", file=sys.stderr)
         return 1
     return 0
 
