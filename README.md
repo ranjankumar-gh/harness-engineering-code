@@ -37,7 +37,12 @@ records in `runs/` needs the extra too, but no key and no network:
 
 ```bash
 uv run --extra live python -m live score "runs/ch07/full-format_drift=0.3.jsonl"
+uv run --extra live python -m live plant runs/kit/bare.jsonl runs/kit/full.jsonl
 ```
+
+`score` re-scores a file against the labels. `plant` derives the plant-model numbers from the
+records: answers readable first time, tool calls per run, the largest prompt, and the share of each
+run's context that nobody on the team wrote. Neither calls a model.
 
 Each chapter's Reproduce block lists its own commands.
 

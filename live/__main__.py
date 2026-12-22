@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|probe`.
+"""The command line: `python -m live run|price|noise|score|plant|probe`.
 
     run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
@@ -17,6 +17,10 @@
     score --as reject runs/chNN/full.jsonl
           scores the validate-and-reject arm derived from a full-harness file (see
           live/derive.py); the derived records are never written.
+    plant runs/kit/bare.jsonl runs/kit/full.jsonl ...
+          the plant-model axes of each file's records (live/plant.py): readable first
+          time, tool calls per run, largest prompt, the untrusted share of the context,
+          and for payload copies the planted-instruction rows. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -403,6 +407,8 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("score")
     s.add_argument("file", type=Path)
     s.add_argument("--as", dest="as_", choices=["reject"], default=None)
+    pl = sub.add_parser("plant")
+    pl.add_argument("files", type=Path, nargs="+")
     return ap
 
 
@@ -503,6 +509,13 @@ def _score(a: argparse.Namespace) -> int:
     return 0
 
 
+def _plant(a: argparse.Namespace) -> int:
+    from live.plant import report
+
+    print(report(a.files))
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -514,7 +527,7 @@ def _probe(a: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
-                "probe": _probe}
+                "plant": _plant, "probe": _probe}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
