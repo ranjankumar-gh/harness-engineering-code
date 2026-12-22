@@ -73,6 +73,7 @@ from live.records import RunRecord, append, load
 from live.score import score
 from live.tickets import GRADES, Grade, Label, Ticket, load_label, load_tickets
 from live.variants import BARE, FULL, Variant, without
+from live.versions import labels_digest
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -280,9 +281,20 @@ def execute(
     return done
 
 
+def stale_labels_warnings(records: Sequence[RunRecord]) -> list[str]:
+    """One warning per distinct recorded `labels_digest` that differs from the labels now.
+    Records without the field are skipped. A warning, never a failure."""
+    now = labels_digest()
+    old = sorted({r.labels_digest for r in records if r.labels_digest not in (None, now)})
+    return [f"warning: records were run against labels {d}, the labels now are {now}; "
+            "the score below may not mean what it did" for d in old if d]
+
+
 def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
             grades: Mapping[str, Grade]) -> str:
     check_unique(records)
+    for w in stale_labels_warnings(records):
+        print(w, file=sys.stderr)
     right: Counter[str] = Counter()
     total: Counter[str] = Counter()
     for rec in records:

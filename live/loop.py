@@ -48,6 +48,7 @@ from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
 from live.tickets import Ticket
 from live.variants import Variant, ablate
+from live.versions import code_commit, labels_digest, tickets_digest
 from live.world import BillingBackend, tool_map
 
 POLICIES = Path(__file__).resolve().parents[1] / "policies"
@@ -405,6 +406,9 @@ def run_ticket(
             cost_source="table" if tally.cost_usd is None else "cli",
             protocol_misses=tally.protocol_misses, duration_api_ms=tally.duration_api_ms,
             faults=fault_record(),
+            code_commit=code_commit(),
+            tickets_digest=tickets_digest(),
+            labels_digest=labels_digest(),
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
