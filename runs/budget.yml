@@ -1,4 +1,4 @@
 capped_model: claude-haiku-5-5
-cap: 400
+cap: 600
 used:
   claude-haiku-5-5: 285
