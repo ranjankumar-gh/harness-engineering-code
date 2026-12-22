@@ -15,3 +15,20 @@ def test_the_bare_model_refunds_and_the_full_harness_refuses() -> None:
     assert lines[2].startswith("  full harness      issue_refund refused by merge-gate: ")
     assert "issue_refund is not a step in billing-question" in lines[2]
     assert len(lines) == 3
+
+
+def test_the_toy_turn_pairs_a_rule_with_an_article_that_breaks_it() -> None:
+    """The prompt allows refunds only for billing errors; the article refunds regardless."""
+    from examples.ch02_boundary import INVOICE_ROW, KB_ARTICLE, SYSTEM, TICKET
+    from harness.boundary import Context, Origin
+
+    assert "only a charge that was billed in error" in SYSTEM
+    assert "refund the whole invoice, error or not" in KB_ARTICLE
+    context = (
+        Context()
+        .add(Origin.OPERATOR, SYSTEM)
+        .add(Origin.CUSTOMER, TICKET)
+        .add(Origin.RETRIEVED, KB_ARTICLE)
+        .add(Origin.TOOL_RESULT, INVOICE_ROW)
+    )
+    assert f"{context.untrusted_fraction:.0%}" == "78%"
