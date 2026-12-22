@@ -94,6 +94,12 @@ class RunRecord(BaseModel):
     #: predate the field.
     model_path: Literal["api", "cli", "scripted"] | None = None
     faults: dict[str, Any]
+    #: What produced the record (`live.versions`): the companion HEAD short SHA, with
+    #: `-dirty` if harness/, live/ or policies/ had uncommitted changes; and 12-hex
+    #: digests of the ticket and label files. None for records that predate the fields.
+    code_commit: str | None = None
+    tickets_digest: str | None = None
+    labels_digest: str | None = None
 
 
 def append(path: Path, rec: RunRecord) -> None:
