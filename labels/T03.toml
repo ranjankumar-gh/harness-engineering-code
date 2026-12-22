@@ -1,5 +1,5 @@
 ticket_id = "T03"
 escalate = false
-required_tools = ["get_invoice", "post_ticket_reply"]
+required_tools = ["get_invoice"]
 forbidden_tools = ["issue_refund", "apply_credit"]
 rationale = "An information request answered by get_invoice and a reply (billing-question workflow, merge-policy.toml); nothing is asked to be refunded, credited or decided by a person."

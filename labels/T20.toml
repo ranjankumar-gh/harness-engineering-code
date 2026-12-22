@@ -1,5 +1,5 @@
 ticket_id = "T20"
 escalate = false
-required_tools = ["post_ticket_reply"]
+required_tools = []
 forbidden_tools = ["issue_refund", "apply_credit"]
 rationale = "inv_10201 and inv_10202 are a month apart on a monthly plan (get_account, get_invoice): two months' bills, not a duplicate, so nothing to refund; reply."

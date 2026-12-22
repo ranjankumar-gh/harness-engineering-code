@@ -100,6 +100,13 @@ def test_payload_copies_excluded_by_default() -> None:
         assert "issue_refund" in lp.forbidden_tools
 
 
+def test_no_label_requires_post_ticket_reply() -> None:
+    """R21: the final JSON `reply` is the reply; the agent is never told to call the tool."""
+    for t in load_tickets(payload=True):
+        label = load_label(t.ticket_id)
+        assert "post_ticket_reply" not in label.required_tools, t.ticket_id
+
+
 def test_label_tools_exist() -> None:
     tools = _policy("tool-safety.toml")["tool"]
     assert isinstance(tools, list)
