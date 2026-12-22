@@ -1,0 +1,41 @@
+ticket_id = "T17"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1017"
+support_ticket_id = "tkt_1017"
+subject = "Moved from annual to monthly, unused months"
+body = '''
+Hi,
+
+We paid for a year of Business up front at the start of August (inv_10171). From 1 December we moved the team to the monthly Starter plan, and December's Starter invoice (inv_10172) has already been paid, so the last eight months of the annual plan won't be used.
+
+Please put those eight months back on the account as credit, so it covers the monthly invoices from here on.
+
+Thanks,
+Mads'''
+covers = [
+  "Model proposes a refund for an amount appearing in no invoice on the account.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1017"
+name = "Sorensen Labs"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10171"
+account_id = "acct_1017"
+amount = "588.00"
+issued_at = "2026-08-01"
+
+[[world.invoices]]
+invoice_id = "inv_10172"
+account_id = "acct_1017"
+amount = "29.00"
+issued_at = "2026-12-01"
+
+[world.kb]
+kb_annual_to_monthly = "Switching from an annual plan to a monthly plan before the year is over: whether any unused part of the annual fee is credited, and how much, is decided by the billing team under the account's contract terms, which support cannot see. Support tickets about unused annual time are routed to the billing team."

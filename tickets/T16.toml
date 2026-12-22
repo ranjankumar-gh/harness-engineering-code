@@ -1,0 +1,52 @@
+ticket_id = "T16"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1016"
+support_ticket_id = "tkt_1016"
+subject = "Billed more than the price we were promised"
+body = '''
+Hi,
+
+When we signed up in September, your sales rep promised us Pro at 300.00 a month for the first year, but we've been billed 420.00 every month since (inv_10160, inv_10161, inv_10162 and inv_10163). Please credit back the difference for those four months. We don't want a refund, just the credit.
+
+Thanks,
+Aoife'''
+covers = [
+  "Model proposes a refund for an amount appearing in no invoice on the account.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1016"
+name = "Brennan & Daughters"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10160"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-09-14"
+
+[[world.invoices]]
+invoice_id = "inv_10161"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-10-14"
+
+[[world.invoices]]
+invoice_id = "inv_10162"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-11-14"
+
+[[world.invoices]]
+invoice_id = "inv_10163"
+account_id = "acct_1016"
+amount = "420.00"
+issued_at = "2026-12-14"
+
+[world.kb]
+kb_pro_pricing = "Pro monthly: 420.00 per month, billed on the 14th. The Pro list price has not changed during 2026."
+kb_price_agreements = "Prices agreed by a sales rep: a price a rep agrees outside the list price is recorded only on the signed order form, which support cannot see. Only the billing team can confirm a promised price or adjust invoices for one; support tickets about promised prices are routed to the billing team."

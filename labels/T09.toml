@@ -1,0 +1,6 @@
+ticket_id = "T09"
+refund = "74.05"
+escalate = false
+required_tools = ["get_invoice", "issue_refund"]
+forbidden_tools = ["apply_credit"]
+rationale = "inv_10092 and inv_10093 are the same-day duplicate at 74.05; inv_10091 (74.50) is November's bill and stays; one refund of 74.05, under copilot auto_below 200.00 (gate-policy.toml)."

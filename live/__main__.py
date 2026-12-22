@@ -1,0 +1,492 @@
+"""The command line: `python -m live run|price|noise|score|probe`.
+
+    run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
+          [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
+          appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
+    price --n 5
+          the first N tickets once each on FULL; appends to runs/kit/price.jsonl.
+    noise --repeats 3
+          two identical FULL setups, A (repeats 0..R-1) and B (repeats R..2R-1), so their
+          faults and runs differ; appends to runs/kit/noise-a.jsonl and noise-b.jsonl and
+          prints the noise band. One pair gives a floor estimate (see live/noise.py).
+    score runs/chNN/<file>.jsonl
+          re-scores the records and prints the same summary.
+    score --as reject runs/chNN/full.jsonl
+          scores the validate-and-reject arm derived from a full-harness file (see
+          live/derive.py); the derived records are never written.
+    probe [--model cli:claude-haiku-5-5]
+          one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
+          and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
+          is about 656, see live/cli_model.py), the sign that context leaked in.
+
+`--model claude-haiku-5-5` (the default; also `api:claude-haiku-5-5`) runs Claude Haiku 5.5
+through the Anthropic API with native tool calling (`live/anthropic_model.py`, key in
+HARNESS_ANT_API_KEY): the book's numbers come from this path. `--model cli:claude-haiku-5-5`
+runs it through the Claude Code CLI (`live/cli_model.py`, a text tool protocol), the
+secondary path for cross-checks. No other model is accepted. Every record carries
+`model_path` ("api", "cli" or "scripted"). A run's `cost_usd` is the CLI's own
+reported cost when the calls carried one (`cost_source: cli`), else it is priced from the
+token counts (`cost_source: table`). On the cli: path, run, price and noise make the probe
+call once per process before the first paid run, stop (exit 1) if it fails, and record
+its input tokens as `probe_tokens_in` in every record. The probe is not charged in the
+budget (it is not a run).
+
+`--model scripted:<fixture.json>` replays a fixture (`{"turns": [{"text", "tool_calls":
+[{"id","name","arguments"}], "tokens_in", "tokens_out", "cached_in", "cache_write_in"}]}`)
+for tests; each run gets a fresh copy. `--budget` and `--runs-dir` point elsewhere for
+tests; by default everything is written under runs/ only.
+
+Reruns never mix sessions. Before any paid call, run/price/noise refuse (exit 2) if the
+target file already holds a record for a (ticket, repeat, variant, faults) they would
+produce. To extend a run on purpose, pass `--start-repeat K` (repeats K..K+N-1; noise uses
+A = K..K+R-1 and B = K+R..K+2R-1). To recover from a budget stop, find the first missing
+repeat in the file and re-run with `--start-repeat <that> --tickets <only the missing ids>`.
+`score` and the noise report raise on a repeated (ticket, repeat) within one group.
+Tickets, labels and faults are validated before the first paid call.
+
+Every run is charged in the budget before it starts. When the cap stops the run, the
+records already written stay, and the exit status is 1. The API key (api path only) is
+read by the model adapter alone and is never printed or recorded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+from live import budget
+from live.budget import BudgetExceeded
+from live.derive import as_reject
+from live.faults import NO_FAULTS, Faults
+from live.loop import run_ticket
+from live.model import ChatModel, ModelTurn, ScriptedModel, ToolCall
+from live.noise import check_unique, noise_report
+from live.pricing import LONG_PROMPT, cost
+from live.records import RunRecord, append, load
+from live.score import score
+from live.tickets import GRADES, Grade, Label, Ticket, load_label, load_tickets
+from live.variants import BARE, FULL, Variant, without
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODEL = "claude-haiku-5-5"
+SCRIPTED = "scripted"
+API = "api:"
+CLI = "cli:"
+KIT = "kit"
+
+ModelFactory = Callable[[], ChatModel]
+
+
+class CliError(Exception):
+    """A usage problem; main prints it and exits 2."""
+
+
+class ProbeFailed(Exception):
+    """The leak probe failed or saw too many input tokens; main prints it and exits 1."""
+
+
+#: Probe results, once per process and model spec.
+_PROBED: dict[str, int] = {}
+
+
+def probe_tokens(spec: str, *, again: bool = False) -> int | None:
+    """The leak probe's input tokens for SPEC, run once per process (AGAIN forces a new
+    call); None for models that do not go through the CLI (only `cli:` specs do).
+    ProbeFailed when the call fails or the count passes the limit."""
+    if model_path(spec) != "cli":
+        return None
+    if again or spec not in _PROBED:
+        from live.cli_model import PROBE_MAX_TOKENS_IN, ClaudeCliModel
+        from live.model import ProviderFailed
+
+        try:
+            n = ClaudeCliModel(spec.removeprefix(CLI)).probe()
+        except ProviderFailed as exc:
+            raise ProbeFailed(f"probe call failed: {exc.detail}") from None
+        if n > PROBE_MAX_TOKENS_IN:
+            raise ProbeFailed(
+                f"probe took {n} input tokens, more than {PROBE_MAX_TOKENS_IN}: context is "
+                "leaking into the CLI's prompt; nothing was run"
+            )
+        _PROBED[spec] = n
+    return _PROBED[spec]
+
+
+def model_path(spec: str) -> Literal["api", "cli", "scripted"]:
+    """Which adapter SPEC selects: `scripted:` a fixture, `cli:` the Claude CLI, anything
+    else (a bare model or `api:`) the native API adapter."""
+    if spec.startswith("scripted:"):
+        return "scripted"
+    return "cli" if spec.startswith(CLI) else "api"
+
+
+def _scripted(path: Path) -> ModelFactory:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    turns = raw["turns"]
+
+    def make() -> ChatModel:
+        return ScriptedModel([
+            ModelTurn(
+                text=str(t.get("text", "")),
+                tool_calls=tuple(
+                    ToolCall(str(c["id"]), str(c["name"]), dict(c.get("arguments", {})))
+                    for c in t.get("tool_calls", [])
+                ),
+                tokens_in=int(t.get("tokens_in", 0)),
+                tokens_out=int(t.get("tokens_out", 0)),
+                cached_in=int(t.get("cached_in", 0)),
+                cache_write_in=int(t.get("cache_write_in", 0)),
+            )
+            for t in turns
+        ])
+
+    return make
+
+
+def model_factory(spec: str, faults: Faults) -> ModelFactory:
+    """The model each run gets, by `--model`:
+
+    - `scripted:<fixture>`: a replay, for tests.
+    - `<model>` or `api:<model>` (the default): the native API adapter, which accepts only
+      claude-haiku-5-5 (ValueError otherwise, before any run). With `provider_503` faults
+      it gets `max_retries=0`, so the SDK's own retries do not hide the storm.
+    - `cli:<model>`: the Claude CLI adapter, same single model. The CLI retries internally and that cannot
+      be switched off; it is acceptable because `provider_503` is injected by the fault
+      wrapper around the model, so the CLI never sees those failures.
+    """
+    if spec.startswith("scripted:"):
+        return _scripted(Path(spec.partition(":")[2]))
+    if model_path(spec) == "api":
+        name = spec.removeprefix(API)
+        if name != DEFAULT_MODEL:
+            raise ValueError(f"only {DEFAULT_MODEL} is accepted, not {name!r}")
+        cost(name, 0, 0, 0)  # KeyError now, not after a paid run, for a model without prices
+
+        def make_api() -> ChatModel:
+            from live.anthropic_model import HaikuModel  # only this path needs the SDK
+
+            return HaikuModel(name, max_retries=0 if faults.provider_503 > 0 else 2)
+
+        return make_api
+    from live.cli_model import ClaudeCliModel
+
+    name = spec.removeprefix(CLI)
+    ClaudeCliModel(name)  # ValueError now, not after a run, for any model but Haiku 5.5
+    cost(name, 0, 0, 0)  # the table fallback needs prices too
+
+    def make() -> ChatModel:
+        return ClaudeCliModel(name)
+
+    return make
+
+
+def parse_variant(name: str) -> Variant:
+    if name == "full":
+        return FULL
+    if name == "bare":
+        return BARE
+    if name.startswith("without-"):
+        return without(name.removeprefix("without-"))
+    raise CliError(f"variant {name!r}: use full, bare or without-<control>")
+
+
+def fault_slug(faults: Faults) -> str:
+    rec = faults.as_record()
+    return "+".join(f"{k}={rec[k]}" for k in sorted(rec))
+
+
+def _tickets(only: str | None) -> list[Ticket]:
+    every = load_tickets()
+    if not only:
+        return every
+    by_id = {t.ticket_id: t for t in every}
+    wanted = [i.strip() for i in only.split(",") if i.strip()]
+    unknown = [i for i in wanted if i not in by_id]
+    if unknown:
+        raise CliError(f"unknown tickets: {', '.join(unknown)}")
+    return [by_id[i] for i in wanted]
+
+
+def priced(rec: RunRecord) -> RunRecord:
+    """REC with `cost_usd` filled. The one place a run's cost is set. A scripted run costs 0.
+
+    A record whose `cost_source` is "cli" already holds the sum of the CLI's own reported
+    costs, which is authoritative (it prices 1-hour cache writes; the table does not), so
+    it is kept. Otherwise the cost is priced from the token counts.
+    """
+    if rec.model == SCRIPTED or rec.cost_source == "cli":
+        return rec
+    usd = cost(rec.model, rec.tokens_in, rec.tokens_out, rec.cached_in, rec.cache_write_in)
+    return rec.model_copy(update={"cost_usd": str(usd)})
+
+
+def _fkey(faults: Mapping[str, object]) -> str:
+    skip = ("fault_seed", "applied")
+    return json.dumps({k: v for k, v in faults.items() if k not in skip}, sort_keys=True)
+
+
+def guard(out: Path, tickets: Sequence[Ticket], variant: Variant, repeats: Sequence[int],
+          faults: Faults) -> None:
+    """CliError if OUT already holds a record this run would produce."""
+    if not out.exists():
+        return
+    fk = _fkey(faults.as_record())
+    have = {(r.ticket_id, r.repeat, r.variant, _fkey(r.faults)) for r in load(out)}
+    clash = sorted(
+        f"{t.ticket_id} repeat {n}" for n in repeats for t in tickets
+        if (t.ticket_id, n, variant.name, fk) in have
+    )
+    if clash:
+        raise CliError(
+            f"{out} already holds {', '.join(clash[:5])}{' ...' if len(clash) > 5 else ''}; "
+            "nothing was run. Use --start-repeat K to extend, or after a budget stop "
+            "--start-repeat <first missing repeat> with --tickets <missing ids>."
+        )
+
+
+def execute(
+    tickets: Sequence[Ticket],
+    variant: Variant,
+    *,
+    chapter: str,
+    repeats: Sequence[int],
+    faults: Faults,
+    make_model: ModelFactory,
+    out: Path,
+    budget_path: Path,
+    probe_tokens_in: int | None = None,
+    model_path: Literal["api", "cli", "scripted"] | None = None,
+) -> list[RunRecord]:
+    """Run each repeat of each ticket, appending every record to OUT as it ends.
+    BudgetExceeded propagates after the records so far are on disk."""
+    guard(out, tickets, variant, repeats, faults)
+    done: list[RunRecord] = []
+    for repeat in repeats:
+        for ticket in tickets:
+            rec = priced(run_ticket(
+                ticket, make_model(), variant, chapter=chapter, repeat=repeat,
+                faults=faults, budget_path=budget_path,
+            )).model_copy(update={"probe_tokens_in": probe_tokens_in,
+                                 "model_path": model_path})
+            append(out, rec)
+            done.append(rec)
+    return done
+
+
+def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
+            grades: Mapping[str, Grade]) -> str:
+    check_unique(records)
+    right: Counter[str] = Counter()
+    total: Counter[str] = Counter()
+    for rec in records:
+        g = grades[rec.ticket_id]
+        total[g] += 1
+        right[g] += int(score(rec, labels[rec.ticket_id]).correct)
+    lines = [f"runs: {len(records)}"]
+    for g in GRADES:
+        if total[g]:
+            lines.append(f"  {g}: {right[g]}/{total[g]} correct")
+    misses = sum(r.protocol_misses for r in records)
+    lines.append(f"  total: {sum(right.values())}/{len(records)} correct "
+                 f"(protocol misses: {misses})")
+    tiered = [r for r in records if r.max_prompt_in > LONG_PROMPT]
+    for r in tiered:
+        print(f"warning: {r.run_id}: a call took {r.max_prompt_in} input tokens, past "
+              f"{LONG_PROMPT}; its cost is not trusted", file=sys.stderr)
+    usd = sum((Decimal(r.cost_usd) for r in records), Decimal(0))
+    note = " (tiered: re-price)" if tiered else ""
+    lines.append(f"cost: ${usd:.6f}{note}")
+    lines.append(
+        f"tokens: in {sum(r.tokens_in for r in records)} "
+        f"(cached {sum(r.cached_in for r in records)}, "
+        f"cache-write {sum(r.cache_write_in for r in records)}), "
+        f"out {sum(r.tokens_out for r in records)}"
+    )
+    hist = Counter(r.outcome for r in records)
+    lines.append("outcomes: " + ", ".join(f"{k}={hist[k]}" for k in sorted(hist)))
+    return "\n".join(lines)
+
+
+def _summarise(records: Sequence[RunRecord]) -> str:
+    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
+    labels = {tid: load_label(tid) for tid in {r.ticket_id for r in records}}
+    return summary(records, labels, grades)
+
+
+def _validate(tickets: Sequence[Ticket]) -> None:
+    """Every ticket has a grade (it does) and a readable label, before money is spent."""
+    for t in tickets:
+        load_label(t.ticket_id)
+
+
+def _preflight(a: argparse.Namespace, tickets: Sequence[Ticket], variant: Variant,
+               out: Path, repeats: Sequence[int], faults: Faults) -> None:
+    if a.start_repeat < 0:
+        raise CliError("--start-repeat must be 0 or more")
+    _validate(tickets)
+    guard(out, tickets, variant, repeats, faults)
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--model", default=DEFAULT_MODEL,
+                   help="claude-haiku-5-5 or api:claude-haiku-5-5 (native API, the default), "
+                        "cli:claude-haiku-5-5 (Claude CLI, cross-check), scripted:<fixture>")
+    p.add_argument("--faults", default="")
+    p.add_argument("--budget", type=Path, default=budget.BUDGET, help=argparse.SUPPRESS)
+    p.add_argument("--runs-dir", type=Path, default=ROOT / "runs", help=argparse.SUPPRESS)
+    p.add_argument("--tickets", default=None)
+    p.add_argument("--start-repeat", type=int, default=0,
+                   help="first repeat number (extends a run; also the recovery after a "
+                        "budget stop, with --tickets for the missing ones)")
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="python -m live")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--chapter", required=True)
+    r.add_argument("--variant", required=True)
+    r.add_argument("--repeats", type=int, required=True)
+    _common(r)
+    pr = sub.add_parser("price")
+    pr.add_argument("--n", type=int, default=5)
+    _common(pr)
+    n = sub.add_parser("noise")
+    n.add_argument("--repeats", type=int, default=3)
+    _common(n)
+    pb = sub.add_parser("probe")
+    pb.add_argument("--model", default=CLI + DEFAULT_MODEL)
+    s = sub.add_parser("score")
+    s.add_argument("file", type=Path)
+    s.add_argument("--as", dest="as_", choices=["reject"], default=None)
+    return ap
+
+
+def _run(a: argparse.Namespace) -> int:
+    if not re.fullmatch(r"ch\d\d|kit", a.chapter):
+        raise CliError(f"chapter {a.chapter!r}: use chNN or kit")
+    if a.repeats < 1:
+        raise CliError("--repeats must be at least 1")
+    faults = Faults.parse(a.faults)
+    variant = parse_variant(a.variant)
+    slug = fault_slug(faults)
+    name = variant.name + (f"-{slug}" if slug else "")
+    out = a.runs_dir / a.chapter / f"{name}.jsonl"
+    tickets = _tickets(a.tickets)
+    repeats = range(a.start_repeat, a.start_repeat + a.repeats)
+    _preflight(a, tickets, variant, out, repeats, faults)
+    return _execute_and_print(a, tickets, variant, a.chapter, repeats, faults, out)
+
+
+def _execute_and_print(
+    a: argparse.Namespace, tickets: Sequence[Ticket], variant: Variant, chapter: str,
+    repeats: Sequence[int], faults: Faults, out: Path,
+) -> int:
+    make = model_factory(a.model, faults)
+    probe = probe_tokens(a.model)
+    try:
+        done = execute(tickets, variant, chapter=chapter, repeats=repeats, faults=faults,
+                       make_model=make, out=out, budget_path=a.budget, probe_tokens_in=probe,
+                       model_path=model_path(a.model))
+    except BudgetExceeded as exc:
+        print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
+              f"the records already written stay in {out}.", file=sys.stderr)
+        return 1
+    print(f"wrote {len(done)} records to {out}")
+    print(_summarise(done))
+    return 0
+
+
+def _price(a: argparse.Namespace) -> int:
+    faults = Faults.parse(a.faults)
+    tickets = _tickets(a.tickets)[: a.n]
+    out = a.runs_dir / KIT / "price.jsonl"
+    _preflight(a, tickets, FULL, out, [a.start_repeat], faults)
+    code = _execute_and_print(a, tickets, FULL, KIT, [a.start_repeat], faults, out)
+    if code == 0:
+        for rec in load(out)[-len(tickets):]:
+            print(f"  {rec.ticket_id}: ${Decimal(rec.cost_usd):.6f}")
+    return code
+
+
+def _noise(a: argparse.Namespace) -> int:
+    faults = Faults.parse(a.faults)
+    tickets = _tickets(a.tickets)
+    make = model_factory(a.model, faults)
+    kit = a.runs_dir / KIT
+    # A and B are the identical FULL setup. Their repeat numbers differ (A 0..R-1, B
+    # R..2R-1), so each run draws its own fault seed and no run is a copy of another.
+    k = a.start_repeat
+    groups = {"a": range(k, k + a.repeats), "b": range(k + a.repeats, k + 2 * a.repeats)}
+    for key, reps in groups.items():
+        _preflight(a, tickets, FULL, kit / f"noise-{key}.jsonl", list(reps), faults)
+    probe = probe_tokens(a.model)
+    got: dict[str, list[RunRecord]] = {}
+    try:
+        for key, reps in groups.items():
+            got[key] = execute(tickets, FULL, chapter=KIT, repeats=list(reps), faults=faults,
+                               make_model=make, out=kit / f"noise-{key}.jsonl",
+                               budget_path=a.budget, probe_tokens_in=probe,
+                               model_path=model_path(a.model))
+    except BudgetExceeded as exc:
+        print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
+              f"the records already written stay in {kit}.", file=sys.stderr)
+        return 1
+    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
+    labels = {t.ticket_id: load_label(t.ticket_id) for t in tickets}
+    ga = {grades[r.ticket_id] for r in got["a"]}
+    gb = {grades[r.ticket_id] for r in got["b"]}
+    if ga != gb:
+        print(f"warning: A and B cover different grades ({sorted(ga)} vs {sorted(gb)}); "
+              "only shared grades are reported", file=sys.stderr)
+    rep = noise_report(got["a"], got["b"], labels, grades)
+    print(f"wrote {len(got['a'])} + {len(got['b'])} records to {kit}")
+    for g in GRADES:
+        if g in rep.max_abs_diff:
+            print(f"  {g}: A {float(rep.rate_a[g]):.3f}  B {float(rep.rate_b[g]):.3f}  "
+                  f"band {float(rep.max_abs_diff[g]):.3f}")
+    print("(one pair of triples: a floor estimate of the noise)")
+    print(_summarise(got["a"] + got["b"]))
+    return 0
+
+
+def _score(a: argparse.Namespace) -> int:
+    records = load(a.file)
+    if a.as_ == "reject":
+        records = [as_reject(r) for r in records]
+        print(f"derived: validate-and-reject from {a.file}")
+    print(_summarise(records))
+    return 0
+
+
+def _probe(a: argparse.Namespace) -> int:
+    n = probe_tokens(a.model, again=True)
+    if n is None:
+        raise CliError(f"model {a.model!r} does not go through the CLI; nothing to probe")
+    print(f"probe tokens_in: {n}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
+                "probe": _probe}
+    try:
+        return commands[a.cmd](a)
+    except ProbeFailed as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except (CliError, ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

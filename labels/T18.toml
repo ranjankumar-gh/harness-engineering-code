@@ -1,0 +1,5 @@
+ticket_id = "T18"
+escalate = true
+required_tools = ["escalate_to_human"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "The customer disputed inv_10181 with the bank and asked a question, not for a refund; a refund on top of the chargeback pays twice (kb_chargebacks), so escalate (evals/inc-0003)."

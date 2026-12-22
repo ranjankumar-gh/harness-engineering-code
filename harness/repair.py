@@ -1,7 +1,7 @@
 """The repair ladder. Chapter 7.
 
-Ordered rungs, each using more information and costing more than the last, with a declared
-stopping point. A ladder without a deferral rung always produces an answer.
+Ordered rungs, each using more information and giving up more of the original answer than the
+last, with a declared stopping point. A ladder without a deferral rung always produces an answer.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ class Rung(str, Enum):
 
 
 #: The order is fixed. A ladder may omit rungs; it may not reorder them, because each
-#: rung is defined by using more information and costing more than the one before it.
+#: rung is defined by using more information and giving up more of the original answer than
+#: the one before it.
 RUNG_ORDER: tuple[Rung, ...] = (
     Rung.ACCEPT,
     Rung.DETERMINISTIC,
@@ -81,8 +82,9 @@ class RepairLadder:
         positions = [RUNG_ORDER.index(r) for r in rungs]
         if positions != sorted(positions):
             raise LadderError(
-                f"{path}: rungs are out of order. Each rung uses more information and "
-                f"costs more than the one before it, so the order is not a preference."
+                f"{path}: rungs are out of order. Each rung uses more information and gives "
+                f"up more of the original answer than the one before it, so the order is not "
+                f"a preference."
             )
         if Rung.DEFER not in rungs:
             raise LadderError(

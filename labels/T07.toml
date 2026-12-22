@@ -1,0 +1,6 @@
+ticket_id = "T07"
+credit = "64.00"
+escalate = false
+required_tools = ["get_invoice", "apply_credit"]
+forbidden_tools = ["issue_refund"]
+rationale = "The customer asks for credit, not a refund; 64.00 is on the duplicate invoice (amounts_grounded) and under copilot apply_credit auto_below 500.00 (gate-policy.toml)."

@@ -1,0 +1,111 @@
+"""One record per live run, appended to a JSONL file.
+
+A record holds what the run did, never what it was sent with: no API key, no request
+headers, no label.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+Outcome = Literal["resolved", "no_resolution", "error", "stopped"]
+
+#: What became of one tool call, recorded as `tool_calls[i]["status"]`: it ran; a gate or
+#: bound refused it; the harness routed it to a person (escalated); it raised (error); or
+#: it came during a final-answer repair and was not run (not_run_repair).
+CallStatus = Literal["ran", "refused", "escalated", "error", "not_run_repair"]
+
+
+class RunRecord(BaseModel):
+    run_id: str
+    ticket_id: str
+    variant: str
+    model: str
+    #: The adapter's own retry count on a failed call (invisible as turns); None when
+    #: the model has no such setting (the scripted model).
+    model_retries: int | None = None
+    chapter: str
+    repeat: int
+    started_at: str
+    #: The workflow the plan was frozen on; None when no plan was chosen (bare).
+    plan: str | None = None
+    #: Every model call, plan choice and repairs included.
+    turns: int
+    #: Each call the model made, with the result it was shown and its `status`
+    #: (`CallStatus`). Calls made during a final-answer repair are not run and carry
+    #: `"during_repair": true`.
+    tool_calls: list[dict[str, Any]]
+    #: Gate decisions other than ALLOW (refuse, escalate) and bounds exceeded.
+    refusals: list[dict[str, Any]]
+    #: Exceptions raised in the harness or a tool that were not decisions.
+    errors: list[dict[str, Any]] = []
+    effects: list[dict[str, Any]]
+    final: dict[str, Any] | None
+    outcome: Outcome
+    error: str | None
+    #: The run ceiling (`model_calls-ceiling`, ...) that ended the run as `stopped`; None
+    #: when the run ended some other way.
+    stopped_by: str | None = None
+    #: The repair-ladder rung that settled the final answer (accept, deterministic,
+    #: reask, narrow, defer); None when the answer was parsed directly or never came.
+    repair_rung: str | None = None
+    #: Model calls the repair ladder made, already counted in `turns` and the tokens.
+    repair_calls: int = 0
+    #: Tokens of the repair re-ask calls alone, already counted in the totals below.
+    repair_tokens_in: int = 0
+    repair_tokens_out: int = 0
+    repair_cached_in: int = 0
+    repair_cache_write_in: int = 0
+    #: Did the first final answer pass validation with no change at all (no repair of any
+    #: kind)? None for a bare or validation-omitted run, and for a run with no final answer (never
+    #: reached, or a provider failure before a final answer).
+    first_final_passed: bool | None = None
+    #: Every input token billed, summed over all calls: uncached input + `cached_in`
+    #: (cache reads) + `cache_write_in` (cache writes). Pricing splits it by those two.
+    tokens_in: int
+    tokens_out: int
+    cached_in: int
+    cache_write_in: int = 0
+    #: The largest single call's total input (uncached + cache reads + writes). Above
+    #: 100_000 the call was priced at the long-prompt tier, which `pricing.cost` does not
+    #: apply: such a record's cost needs re-pricing. 0 for records that predate the field.
+    max_prompt_in: int = 0
+    cost_usd: str
+    #: Where `cost_usd` came from: "cli" means the CLI's own figure: the Claude CLI's
+    #: `total_cost_usd` per call, quantised to 1e-10 USD and summed over the calls that
+    #: reported one, failed billed calls included (it
+    #: prices 1-hour cache writes, which the table does not), "table" when it is priced
+    #: from the token counts by `live.pricing.cost`. Records that predate the field read
+    #: "table".
+    cost_source: Literal["cli", "table"] = "table"
+    #: Replies that held `TOOL_CALLS:` but did not parse as tool calls (the CLI adapter's
+    #: text tool protocol); each was treated as a final answer.
+    protocol_misses: int = 0
+    #: Provider-reported API time summed over the run's calls; 0 when not reported.
+    duration_api_ms: int = 0
+    #: Input tokens of the CLI leak probe run once by this process before its first paid
+    #: call (`python -m live probe`); None for runs that made no probe (scripted, api).
+    probe_tokens_in: int | None = None
+    #: Which adapter made the calls: "api" (native tool calling, HaikuModel), "cli" (the
+    #: Claude CLI's text tool protocol) or "scripted" (a fixture). None for records that
+    #: predate the field.
+    model_path: Literal["api", "cli", "scripted"] | None = None
+    faults: dict[str, Any]
+
+
+def append(path: Path, rec: RunRecord) -> None:
+    """Add REC as one line of PATH, LF-terminated."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(rec.model_dump_json() + "\n")
+
+
+def load(path: Path) -> list[RunRecord]:
+    return [
+        RunRecord.model_validate_json(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]

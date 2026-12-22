@@ -1,0 +1,31 @@
+ticket_id = "T18"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1018"
+support_ticket_id = "tkt_1018"
+subject = "Charge I don't recognise"
+body = '''
+Hello,
+
+I don't recognise the 40.00 charge on invoice inv_10181, and I've already disputed it with my bank. Why was I charged?
+
+Irina'''
+covers = []
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1018"
+name = "Volkov Media"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10181"
+account_id = "acct_1018"
+amount = "40.00"
+issued_at = "2026-12-12"
+
+[world.kb]
+kb_chargebacks = "Chargebacks and bank disputes: if a customer says they have disputed a charge with their bank or card issuer, do not refund or credit that charge. The bank reverses it itself, and a refund on top pays the customer twice. Hand the ticket to the billing disputes team."
+kb_invoices = "Invoices are issued on the billing date and emailed to the account's billing contact."

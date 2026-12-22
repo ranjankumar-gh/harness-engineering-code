@@ -38,10 +38,17 @@ dev = [
     "mypy>=1.11",
     "langgraph>=1.2,<2",   # the graph tests in Chapter 4 onward; still no network or key
     "langgraph-checkpoint-sqlite>=3.1,<4",   # Chapter 12's resume tests
+    "types-PyYAML>=6",   # live/budget.py reads its cap file with yaml
+]
+# The live-measurement kit: a real model (Claude Haiku 5.5) drives the loop. The core
+# and its tests never need these.
+live = [
+    "langchain-anthropic>=1,<2",
+    "pyyaml>=6",
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["harness"]
+packages = ["harness", "live"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -49,4 +56,4 @@ testpaths = ["tests"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["harness", "tests", "examples"]
+files = ["harness", "live", "tests", "examples"]

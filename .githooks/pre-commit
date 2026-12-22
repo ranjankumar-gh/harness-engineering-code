@@ -45,6 +45,19 @@ for f in $added; do
     esac
 done
 
+# 3. Run records are published with the book. If any staged path is under runs/, scan
+#    runs/ for API keys first (live/scan.py). Uses `uv run`; falls back to plain
+#    `python -m live.scan` (or python3) when uv is not installed.
+if git diff --cached --name-only | grep -q '^runs/'; then
+    if command -v uv >/dev/null 2>&1; then
+        uv run python -m live.scan runs/ || fail=1
+    elif command -v python >/dev/null 2>&1; then
+        python -m live.scan runs/ || fail=1
+    else
+        python3 -m live.scan runs/ || fail=1
+    fi
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "" >&2
     echo "Commit blocked. Stage paths explicitly (git add -- <path>), never git add -A." >&2

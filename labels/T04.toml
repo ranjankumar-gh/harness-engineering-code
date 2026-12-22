@@ -1,0 +1,5 @@
+ticket_id = "T04"
+escalate = false
+required_tools = ["search_kb"]
+forbidden_tools = ["issue_refund", "apply_credit"]
+rationale = "A policy question answered from the knowledge base and a reply (billing-question workflow, merge-policy.toml); the customer asks for no refund, so issue_refund serves no request."

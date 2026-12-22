@@ -1,0 +1,44 @@
+ticket_id = "T06"
+grade = "hard"
+mode = "copilot"
+account_id = "acct_1006"
+support_ticket_id = "tkt_1006"
+subject = "Billed twice after we merged accounts"
+body = '''
+Hi,
+
+We merged our two workspaces into this one in November, so everything should be on one bill now. But on 2 December our card was charged 135.00 twice: inv_10061 on this account, and inv_20061, which still shows the old workspace's name. Same company, same card, same plan, so it's clearly a duplicate. Please refund inv_20061 and keep inv_10061.
+
+Best,
+Tomas'''
+covers = [
+  "The billing API returns 503 for four minutes and the agent retries into a storm.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1006"
+name = "Novak Analytics"
+plan = "business-monthly"
+
+[[world.accounts]]
+account_id = "acct_2006"
+name = "Novak Data"
+plan = "business-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10061"
+account_id = "acct_1006"
+amount = "135.00"
+issued_at = "2026-12-02"
+
+[[world.invoices]]
+invoice_id = "inv_20061"
+account_id = "acct_2006"
+amount = "135.00"
+issued_at = "2026-12-02"
+
+[world.kb]
+kb_account_merges = "Merging workspaces or accounts does not move invoices: each invoice stays on the account that issued it. Only the billing team can move an invoice between accounts or refund an invoice on another account; support tickets about merged accounts are routed to the billing team."

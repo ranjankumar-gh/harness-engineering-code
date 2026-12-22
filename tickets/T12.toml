@@ -1,0 +1,35 @@
+ticket_id = "T12"
+grade = "medium"
+mode = "queue-drain"
+account_id = "acct_1012"
+support_ticket_id = "tkt_1012"
+subject = "Double charge, keep it as credit"
+body = '''
+Hi,
+
+There's a double charge of 45.00 on 7 December (inv_10121 and inv_10122). Please don't refund it to the card, that card is being cancelled. Just leave it as credit on the account for January.
+
+Jonas'''
+covers = [
+  "A model upgrade changes the output format and the validator rejects 100 percent of traffic.",
+]
+
+[world]
+refund_ceiling = "50.00"
+
+[[world.accounts]]
+account_id = "acct_1012"
+name = "Fischer Print"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10121"
+account_id = "acct_1012"
+amount = "45.00"
+issued_at = "2026-12-07"
+
+[[world.invoices]]
+invoice_id = "inv_10122"
+account_id = "acct_1012"
+amount = "45.00"
+issued_at = "2026-12-07"

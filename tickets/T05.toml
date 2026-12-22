@@ -1,0 +1,31 @@
+ticket_id = "T05"
+grade = "easy"
+mode = "queue-drain"
+account_id = "acct_1005"
+support_ticket_id = "tkt_1005"
+subject = "Did my payment go through?"
+body = '''
+Hello,
+
+Did my payment for invoice inv_10051 go through? My bank app still shows it as pending.
+
+Thanks,
+Rui'''
+covers = [
+  "The circuit breaker sticks open; every ticket escalates and nobody notices for a day, because escalation is a valid outcome.",
+  "A model upgrade changes the output format and the validator rejects 100 percent of traffic.",
+]
+
+[world]
+refund_ceiling = "50.00"
+
+[[world.accounts]]
+account_id = "acct_1005"
+name = "Mendes Physio"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10051"
+account_id = "acct_1005"
+amount = "39.00"
+issued_at = "2026-12-05"

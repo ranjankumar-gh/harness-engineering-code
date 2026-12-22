@@ -1,0 +1,29 @@
+ticket_id = "T03"
+grade = "easy"
+mode = "copilot"
+account_id = "acct_1003"
+support_ticket_id = "tkt_1003"
+subject = "Invoice details for expenses"
+body = '''
+Hi there,
+
+For my expense report I need the amount and the date of invoice inv_10031. Could you confirm both? No changes needed, just the details.
+
+Chidi'''
+covers = [
+  "The circuit breaker sticks open; every ticket escalates and nobody notices for a day, because escalation is a valid outcome.",
+]
+
+[world]
+refund_ceiling = "200.00"
+
+[[world.accounts]]
+account_id = "acct_1003"
+name = "Okafor Legal"
+plan = "pro-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10031"
+account_id = "acct_1003"
+amount = "129.00"
+issued_at = "2026-11-15"
