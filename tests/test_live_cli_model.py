@@ -50,14 +50,17 @@ def reply(result: str, *, model: str = HAIKU, is_error: bool = False,
           cost: float = 0.00123) -> dict[str, Any]:
     return {
         "type": "result", "subtype": "success", "is_error": is_error, "result": result,
-        "num_turns": 1, "total_cost_usd": cost,
+        "num_turns": 1, "total_cost_usd": cost, "duration_api_ms": 812,
         "usage": {
             "input_tokens": 40, "cache_creation_input_tokens": 1200,
             "cache_read_input_tokens": 300, "output_tokens": 25,
             "cache_creation": {"ephemeral_1h_input_tokens": 1200,
                                "ephemeral_5m_input_tokens": 0},
         },
-        "modelUsage": {model: {"inputTokens": 40, "outputTokens": 25}},
+        "modelUsage": {model: {
+            "inputTokens": 40, "outputTokens": 25, "cacheReadInputTokens": 300,
+            "cacheCreationInputTokens": 1200, "costUSD": cost,
+        }},
     }
 
 
@@ -82,7 +85,10 @@ class FakeRun:
 
 @pytest.fixture
 def model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClaudeCliModel:
+    # tmp_path sits under the user's home, whose .claude would fail the isolation check;
+    # the check itself is tested on its own below.
     monkeypatch.setattr(cli_model, "CWD_ROOT", tmp_path / ".cli-cwd")
+    monkeypatch.setattr(cli_model, "check_isolated", lambda root: None)
     return ClaudeCliModel()
 
 
@@ -91,7 +97,7 @@ def install(monkeypatch: pytest.MonkeyPatch, fake: FakeRun) -> FakeRun:
     return fake
 
 
-def test_constructor_rejects_any_other_model() -> None:
+def test_constructor_rejects_any_other_model(model: ClaudeCliModel) -> None:
     for other in ("claude-sonnet-5", "claude-opus-5-5", "haiku", "claude-haiku-5-5-x"):
         with pytest.raises(ValueError, match="claude-haiku-5-5"):
             ClaudeCliModel(other)
@@ -122,7 +128,11 @@ def test_tool_call_reply_becomes_tool_calls(model: ClaudeCliModel,
     assert call["encoding"] == "utf-8" and call.get("shell", False) is False
     assert Path(call["cwd"]).parent == cli_model.CWD_ROOT
     assert call["cwd_empty"] and not Path(call["cwd"]).exists()  # removed after the call
-    assert call["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+    for var in ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+                "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "CLAUDE_CODE_DISABLE_CURRENT_DATE"):
+        assert call["env"][var] == "1"
+    assert argv[argv.index("--max-turns") + 1] == "1"
+    assert turn.duration_api_ms == 812 and turn.protocol_miss is False
     assert argv[argv.index("--system-prompt") + 1] == render_system(MESSAGES, TOOLS)
 
 
@@ -161,7 +171,7 @@ def test_malformed_tool_calls_come_back_as_text(model: ClaudeCliModel,
                                                 bad: str) -> None:
     install(monkeypatch, FakeRun(reply(bad)))
     turn = model.invoke(MESSAGES, TOOLS)
-    assert turn.tool_calls == () and turn.text == bad
+    assert turn.tool_calls == () and turn.text == bad and turn.protocol_miss
 
 
 def test_tool_calls_without_tools_offered_are_text(model: ClaudeCliModel,
@@ -219,6 +229,167 @@ def test_transcript_and_system_are_deterministic() -> None:
     assert render_system(MESSAGES, []) == "You are a billing agent."
 
 
+def test_tool_calls_inside_prose_is_a_miss(model: ClaudeCliModel,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    text = 'Let me look. TOOL_CALLS: [{"name": "get_invoice", "arguments": {}}]'
+    install(monkeypatch, FakeRun(reply(text), reply("plain answer")))
+    turn = model.invoke(MESSAGES, TOOLS)
+    assert turn.tool_calls == () and turn.protocol_miss
+    assert model.invoke(MESSAGES, TOOLS).protocol_miss is False
+
+
+def _bent(**changes: Any) -> dict[str, Any]:
+    out = reply("hi")
+    for key, value in changes.items():
+        if key in ("inputTokens", "outputTokens", "cacheReadInputTokens",
+                   "cacheCreationInputTokens", "costUSD"):
+            out["modelUsage"][HAIKU][key] = value
+        else:
+            out[key] = value
+    return out
+
+
+@pytest.mark.parametrize("out, message", [
+    (_bent(subtype="error_max_turns"), "more than one plain turn"),
+    (_bent(num_turns=2), "more than one plain turn"),
+    (_bent(modelUsage={}), "non-Haiku model used: none reported"),
+    (_bent(inputTokens=41), "disagrees with modelUsage on inputTokens"),
+    (_bent(outputTokens=1), "outputTokens"),
+    (_bent(cacheReadInputTokens=0), "cacheReadInputTokens"),
+    (_bent(cacheCreationInputTokens=0), "cacheCreationInputTokens"),
+    (_bent(costUSD=0.00124), "costUSD"),
+])
+def test_hidden_turns_and_usage_mismatch_fail(model: ClaudeCliModel,
+                                              monkeypatch: pytest.MonkeyPatch,
+                                              out: dict[str, Any], message: str) -> None:
+    install(monkeypatch, FakeRun(out))
+    with pytest.raises(ProviderFailed, match=message) as info:
+        model.invoke(MESSAGES, TOOLS)
+    assert info.value.cost_usd == Decimal("0.00123")  # billed: the cost travels with it
+    assert info.value.tokens_in == 1540 and info.value.duration_api_ms == 812
+
+
+def test_cost_within_tolerance_passes_and_is_quantised(
+        model: ClaudeCliModel, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = reply("hi", cost=0.0012465999999999999)
+    out["modelUsage"][HAIKU]["costUSD"] = 0.0012466000000001
+    install(monkeypatch, FakeRun(out))
+    turn = model.invoke(MESSAGES, TOOLS)
+    assert turn.cost_usd is not None and format(turn.cost_usd, "f") == "0.0012466000"
+
+
+def test_child_env_is_an_allowlist() -> None:
+    parent = {
+        "PATH": "p", "SystemRoot": "C:/Windows", "USERPROFILE": "u", "TEMP": "t",
+        "ANTHROPIC_API_KEY": "sk-secret", "ANTHROPIC_MODEL": "claude-opus-5-5",
+        "ANTHROPIC_BASE_URL": "http://x", "CLAUDE_CODE_USE_BEDROCK": "1",
+        "INQUEST_ANTHROPIC_API_KEY": "sk-other", "PYTHONPATH": "x",
+    }
+    env = cli_model.child_env(parent)
+    assert env == {"PATH": "p", "SYSTEMROOT": "C:/Windows", "USERPROFILE": "u", "TEMP": "t",
+                   **cli_model.ISOLATION_ENV}
+    assert cli_model.child_env({**parent, "CLAUDE_CONFIG_DIR": "c"})["CLAUDE_CONFIG_DIR"] == "c"
+
+
+def test_invoke_child_env_drops_provider_vars(model: ClaudeCliModel,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-5-5")
+    fake = install(monkeypatch, FakeRun(reply("ok")))
+    model.invoke(MESSAGES, TOOLS)
+    env = fake.calls[0]["env"]
+    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_MODEL" not in env
+    assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert set(env) <= set(cli_model.ENV_ALLOW) | set(cli_model.ISOLATION_ENV) | {
+        "CLAUDE_CONFIG_DIR"}
+
+
+@pytest.mark.parametrize("leak", [".git", "CLAUDE.md", ".claude"])
+def test_cwd_root_must_be_isolated(tmp_path: Path, leak: str) -> None:
+    (tmp_path / "repo").mkdir()
+    target = tmp_path / "repo" / leak
+    if leak == "CLAUDE.md":
+        target.write_text("x", encoding="utf-8")
+    else:
+        target.mkdir()
+    with pytest.raises(ValueError, match="not isolated"):
+        cli_model.check_isolated(tmp_path / "repo" / "deep" / "cwd")
+
+
+def test_probe_command(model: ClaudeCliModel, monkeypatch: pytest.MonkeyPatch,
+                       capsys: pytest.CaptureFixture[str]) -> None:
+    from live import __main__ as cli
+
+    small = reply("OK")
+    small["usage"].update(input_tokens=12, cache_read_input_tokens=0,
+                          cache_creation_input_tokens=0)
+    small["modelUsage"][HAIKU].update(inputTokens=12, cacheReadInputTokens=0,
+                                      cacheCreationInputTokens=0)
+    fake = install(monkeypatch, FakeRun(small, reply("OK")))
+    monkeypatch.setattr(cli, "_PROBED", {})
+    assert cli.main(["probe"]) == 0
+    assert "probe tokens_in: 12" in capsys.readouterr().out
+    assert fake.calls[0]["input"] == "OK"
+    argv = fake.calls[0]["argv"]
+    assert argv[argv.index("--system-prompt") + 1] == "Reply OK."
+    assert cli.main(["probe"]) == 1  # 1540 input tokens: something leaked
+    assert "1540" in capsys.readouterr().err
+
+
+def test_probe_runs_once_and_is_recorded(model: ClaudeCliModel,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from live import __main__ as cli
+
+    small = reply("OK")
+    small["usage"].update(input_tokens=9, cache_read_input_tokens=0,
+                          cache_creation_input_tokens=0)
+    small["modelUsage"][HAIKU].update(inputTokens=9, cacheReadInputTokens=0,
+                                      cacheCreationInputTokens=0)
+    fake = install(monkeypatch, FakeRun(small))
+    monkeypatch.setattr(cli, "_PROBED", {})
+    assert cli.probe_tokens(HAIKU) == 9
+    assert cli.probe_tokens(HAIKU) == 9 and len(fake.calls) == 1  # once per process
+    assert cli.probe_tokens("scripted:x.json") is None
+    assert cli.probe_tokens("api:claude-haiku-5-5") is None
+
+
+def test_execute_records_probe_tokens(tmp_path: Path) -> None:
+    from live.__main__ import execute, model_factory
+    from live.faults import NO_FAULTS
+    from live.tickets import load_tickets
+    from live.variants import BARE
+
+    budget = tmp_path / "budget.yml"
+    budget.write_text("capped_model: x\ncap: 9\nused: {}\n", encoding="utf-8")
+    fixture = Path(__file__).parent / "fixtures" / "scripted-final.json"
+    done = execute(load_tickets()[:1], BARE, chapter="kit", repeats=[0], faults=NO_FAULTS,
+                   make_model=model_factory(f"scripted:{fixture}", NO_FAULTS),
+                   out=tmp_path / "o.jsonl", budget_path=budget, probe_tokens_in=33)
+    assert [r.probe_tokens_in for r in done] == [33]
+
+
+def test_tally_counts_billed_failures_and_misses(tmp_path: Path) -> None:
+    from live.loop import run_ticket
+    from live.tickets import load_tickets
+    from live.variants import BARE
+
+    ticket = load_tickets()[0]
+    miss = ModelTurn('x TOOL_CALLS: [bad', (), 100, 10, 0, cost_usd=Decimal("0.001"),
+                     protocol_miss=True, duration_api_ms=500)
+    failed = ProviderFailed("non-Haiku model used: x", cost_usd=Decimal("0.002"),
+                            tokens_in=50, tokens_out=5, duration_api_ms=300)
+    budget = tmp_path / "budget.yml"
+    budget.write_text("capped_model: x\ncap: 9\nused: {}\n", encoding="utf-8")
+    rec = run_ticket(ticket, ScriptedModel([miss]), BARE, chapter="kit", repeat=0,
+                     budget_path=budget)
+    assert rec.protocol_misses == 1 and rec.duration_api_ms == 500
+    rec = run_ticket(ticket, ScriptedModel([failed]), BARE, chapter="kit", repeat=1,
+                     budget_path=budget)
+    assert rec.outcome == "error" and rec.turns == 0
+    assert (rec.tokens_in, rec.tokens_out, rec.cost_usd, rec.cost_source,
+            rec.duration_api_ms) == (50, 5, "0.002", "cli", 300)
+
+
 def test_loop_sums_cli_cost_and_priced_keeps_it(tmp_path: Path) -> None:
     from live.__main__ import priced
     from live.loop import run_ticket
@@ -250,7 +421,7 @@ def test_priced_falls_back_to_table() -> None:
     assert Decimal(priced(rec).cost_usd) == Decimal("0.1")
 
 
-def test_model_factory_paths() -> None:
+def test_model_factory_paths(model: ClaudeCliModel) -> None:
     from live.__main__ import model_factory
     from live.faults import NO_FAULTS
 

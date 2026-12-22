@@ -1,8 +1,8 @@
-"""The command line: `python -m live run|price|noise|score`.
+"""The command line: `python -m live run|price|noise|score|probe`.
 
-    run   --chapter chNN --variant {full|bare|without-<control>} --repeats N
+    run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
-          appends to runs/chNN/<variant>[-<faults>].jsonl and prints a summary.
+          appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
     price --n 5
           the first N tickets once each on FULL; appends to runs/kit/price.jsonl.
     noise --repeats 3
@@ -14,13 +14,20 @@
     score --as reject runs/chNN/full.jsonl
           scores the validate-and-reject arm derived from a full-harness file (see
           live/derive.py); the derived records are never written.
+    probe [--model claude-haiku-5-5]
+          one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
+          and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
+          is about 656, see live/cli_model.py), the sign that context leaked in.
 
 `--model claude-haiku-5-5` (the default) runs Claude Haiku 5.5 through the Claude Code CLI
 (`live/cli_model.py`): every live call goes that way, and no other model is accepted.
 `--model api:claude-haiku-5-5` keeps the API-key adapter (`live/anthropic_model.py`),
 which is not used for the book's measurements. A run's `cost_usd` is the CLI's own
 reported cost when the calls carried one (`cost_source: cli`), else it is priced from the
-token counts (`cost_source: table`).
+token counts (`cost_source: table`). On the CLI path, run, price and noise make the probe
+call once per process before the first paid run, stop (exit 1) if it fails, and record
+its input tokens as `probe_tokens_in` in every record. The probe is not charged in the
+budget (it is not a run).
 
 `--model scripted:<fixture.json>` replays a fixture (`{"turns": [{"text", "tool_calls":
 [{"id","name","arguments"}], "tokens_in", "tokens_out", "cached_in", "cache_write_in"}]}`)
@@ -75,6 +82,37 @@ ModelFactory = Callable[[], ChatModel]
 
 class CliError(Exception):
     """A usage problem; main prints it and exits 2."""
+
+
+class ProbeFailed(Exception):
+    """The leak probe failed or saw too many input tokens; main prints it and exits 1."""
+
+
+#: Probe results, once per process and model spec.
+_PROBED: dict[str, int] = {}
+
+
+def probe_tokens(spec: str, *, again: bool = False) -> int | None:
+    """The leak probe's input tokens for SPEC, run once per process (AGAIN forces a new
+    call); None for models that do not go through the CLI. ProbeFailed when the call
+    fails or the count passes the limit."""
+    if spec.startswith("scripted:") or spec.startswith(API):
+        return None
+    if again or spec not in _PROBED:
+        from live.cli_model import PROBE_MAX_TOKENS_IN, ClaudeCliModel
+        from live.model import ProviderFailed
+
+        try:
+            n = ClaudeCliModel(spec).probe()
+        except ProviderFailed as exc:
+            raise ProbeFailed(f"probe call failed: {exc.detail}") from None
+        if n > PROBE_MAX_TOKENS_IN:
+            raise ProbeFailed(
+                f"probe took {n} input tokens, more than {PROBE_MAX_TOKENS_IN}: context is "
+                "leaking into the CLI's prompt; nothing was run"
+            )
+        _PROBED[spec] = n
+    return _PROBED[spec]
 
 
 def _scripted(path: Path) -> ModelFactory:
@@ -208,6 +246,7 @@ def execute(
     make_model: ModelFactory,
     out: Path,
     budget_path: Path,
+    probe_tokens_in: int | None = None,
 ) -> list[RunRecord]:
     """Run each repeat of each ticket, appending every record to OUT as it ends.
     BudgetExceeded propagates after the records so far are on disk."""
@@ -218,7 +257,7 @@ def execute(
             rec = priced(run_ticket(
                 ticket, make_model(), variant, chapter=chapter, repeat=repeat,
                 faults=faults, budget_path=budget_path,
-            ))
+            )).model_copy(update={"probe_tokens_in": probe_tokens_in})
             append(out, rec)
             done.append(rec)
     return done
@@ -237,7 +276,9 @@ def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
     for g in GRADES:
         if total[g]:
             lines.append(f"  {g}: {right[g]}/{total[g]} correct")
-    lines.append(f"  total: {sum(right.values())}/{len(records)} correct")
+    misses = sum(r.protocol_misses for r in records)
+    lines.append(f"  total: {sum(right.values())}/{len(records)} correct "
+                 f"(protocol misses: {misses})")
     tiered = [r for r in records if r.max_prompt_in > LONG_PROMPT]
     for r in tiered:
         print(f"warning: {r.run_id}: a call took {r.max_prompt_in} input tokens, past "
@@ -301,6 +342,8 @@ def parser() -> argparse.ArgumentParser:
     n = sub.add_parser("noise")
     n.add_argument("--repeats", type=int, default=3)
     _common(n)
+    pb = sub.add_parser("probe")
+    pb.add_argument("--model", default=DEFAULT_MODEL)
     s = sub.add_parser("score")
     s.add_argument("file", type=Path)
     s.add_argument("--as", dest="as_", choices=["reject"], default=None)
@@ -308,8 +351,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _run(a: argparse.Namespace) -> int:
-    if not re.fullmatch(r"ch\d\d", a.chapter):
-        raise CliError(f"chapter {a.chapter!r}: use chNN")
+    if not re.fullmatch(r"ch\d\d|kit", a.chapter):
+        raise CliError(f"chapter {a.chapter!r}: use chNN or kit")
     if a.repeats < 1:
         raise CliError("--repeats must be at least 1")
     faults = Faults.parse(a.faults)
@@ -328,9 +371,10 @@ def _execute_and_print(
     repeats: Sequence[int], faults: Faults, out: Path,
 ) -> int:
     make = model_factory(a.model, faults)
+    probe = probe_tokens(a.model)
     try:
         done = execute(tickets, variant, chapter=chapter, repeats=repeats, faults=faults,
-                       make_model=make, out=out, budget_path=a.budget)
+                       make_model=make, out=out, budget_path=a.budget, probe_tokens_in=probe)
     except BudgetExceeded as exc:
         print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
               f"the records already written stay in {out}.", file=sys.stderr)
@@ -363,12 +407,13 @@ def _noise(a: argparse.Namespace) -> int:
     groups = {"a": range(k, k + a.repeats), "b": range(k + a.repeats, k + 2 * a.repeats)}
     for key, reps in groups.items():
         _preflight(a, tickets, FULL, kit / f"noise-{key}.jsonl", list(reps), faults)
+    probe = probe_tokens(a.model)
     got: dict[str, list[RunRecord]] = {}
     try:
         for key, reps in groups.items():
             got[key] = execute(tickets, FULL, chapter=KIT, repeats=list(reps), faults=faults,
                                make_model=make, out=kit / f"noise-{key}.jsonl",
-                               budget_path=a.budget)
+                               budget_path=a.budget, probe_tokens_in=probe)
     except BudgetExceeded as exc:
         print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
               f"the records already written stay in {kit}.", file=sys.stderr)
@@ -400,10 +445,23 @@ def _score(a: argparse.Namespace) -> int:
     return 0
 
 
+def _probe(a: argparse.Namespace) -> int:
+    n = probe_tokens(a.model, again=True)
+    if n is None:
+        raise CliError(f"model {a.model!r} does not go through the CLI; nothing to probe")
+    print(f"probe tokens_in: {n}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
+                "probe": _probe}
     try:
-        return {"run": _run, "price": _price, "noise": _noise, "score": _score}[a.cmd](a)
+        return commands[a.cmd](a)
+    except ProbeFailed as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except (CliError, ValueError, KeyError, RuntimeError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -207,9 +207,24 @@ class _Tally:
     #: The sum of the provider-reported costs (`ModelTurn.cost_usd`) of the calls that
     #: carried one; None when none did, and the run is priced from its tokens instead.
     cost_usd: Decimal | None = None
+    #: Replies holding `TOOL_CALLS:` that did not parse as tool calls (`protocol_miss`).
+    protocol_misses: int = 0
+    #: Provider-reported API time, summed over the calls (0 when none reported it).
+    duration_api_ms: int = 0
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
+
+    def _bill(self, tokens_in: int, tokens_out: int, cached_in: int, cache_write_in: int,
+              cost_usd: Decimal | None, duration_api_ms: int) -> None:
+        self.tokens_in += tokens_in
+        self.tokens_out += tokens_out
+        self.cached_in += cached_in
+        self.cache_write_in += cache_write_in
+        self.max_prompt_in = max(self.max_prompt_in, tokens_in)
+        self.duration_api_ms += duration_api_ms
+        if cost_usd is not None:
+            self.cost_usd = (self.cost_usd or Decimal(0)) + cost_usd
 
     def call(
         self,
@@ -222,15 +237,14 @@ class _Tally:
         try:
             turn = used.invoke(messages, tools)
         except Exception as exc:
+            if isinstance(exc, ProviderFailed):  # a billed failure still counts its spend
+                self._bill(exc.tokens_in, exc.tokens_out, exc.cached_in, exc.cache_write_in,
+                           exc.cost_usd, exc.duration_api_ms)
             raise ProviderFailed(f"{type(exc).__name__}: {exc}") from exc
         self.turns += 1
-        self.tokens_in += turn.tokens_in
-        self.tokens_out += turn.tokens_out
-        self.cached_in += turn.cached_in
-        self.cache_write_in += turn.cache_write_in
-        self.max_prompt_in = max(self.max_prompt_in, turn.tokens_in)
-        if turn.cost_usd is not None:
-            self.cost_usd = (self.cost_usd or Decimal(0)) + turn.cost_usd
+        self._bill(turn.tokens_in, turn.tokens_out, turn.cached_in, turn.cache_write_in,
+                   turn.cost_usd, turn.duration_api_ms)
+        self.protocol_misses += int(turn.protocol_miss)
         if self.state is not None:
             # The harness's own bounds count model calls (Chapter 13), so they are paid
             # into the run's journal like any other spend.
@@ -385,8 +399,9 @@ def run_ticket(
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
             cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
             max_prompt_in=tally.max_prompt_in,
-            cost_usd="0" if tally.cost_usd is None else str(tally.cost_usd),
+            cost_usd="0" if tally.cost_usd is None else format(tally.cost_usd, "f"),
             cost_source="table" if tally.cost_usd is None else "cli",
+            protocol_misses=tally.protocol_misses, duration_api_ms=tally.duration_api_ms,
             faults=fault_record(),
         )
 

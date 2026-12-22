@@ -39,6 +39,16 @@ def test_cli_run_appends_and_never_overwrites(tmp_path: Path) -> None:
     assert len(load(out)) == 4
 
 
+def test_cli_run_accepts_kit_chapter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "run", "--chapter", "kit", "--variant", "bare", "--repeats", "1",
+                     "--tickets", "T01")) == 0
+    assert len(load(tmp_path / "runs" / "kit" / "bare.jsonl")) == 1
+    assert "protocol misses: 0" in capsys.readouterr().out
+    assert main(args(tmp_path, "run", "--chapter", "kitchen", "--variant", "bare",
+                     "--repeats", "1")) == 2
+
+
 def test_cli_run_names_file_by_faults(tmp_path: Path) -> None:
     set_cap(tmp_path, 50)
     assert main(args(tmp_path, "run", "--chapter", "ch09", "--variant", "bare", "--repeats", "1",

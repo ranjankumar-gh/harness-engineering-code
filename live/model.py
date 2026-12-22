@@ -40,6 +40,10 @@ class ModelTurn:
     `cost_usd` is what the provider itself reported the call cost, when it reports one
     (the Claude CLI does); None otherwise, and the run is then priced from the token
     counts (`live.pricing`).
+
+    `protocol_miss` marks a reply that held a text tool-call marker (`TOOL_CALLS:`) that
+    did not parse, so it came back as text (the CLI adapter's protocol); `duration_api_ms`
+    is the provider-reported API time, 0 when not reported.
     """
 
     text: str
@@ -49,15 +53,28 @@ class ModelTurn:
     cached_in: int
     cache_write_in: int = 0
     cost_usd: Decimal | None = None
+    protocol_miss: bool = False
+    duration_api_ms: int = 0
     raw: object = field(default=None, compare=False, repr=False)
 
 
 class ProviderFailed(Exception):
-    """A model call raised. Carries the provider's error as text."""
+    """A model call raised. Carries the provider's error as text and, when the provider
+    billed the failed call and said so, its tokens and cost, so the run still counts them."""
 
-    def __init__(self, detail: str) -> None:
+    def __init__(
+        self, detail: str, *, cost_usd: Decimal | None = None, tokens_in: int = 0,
+        tokens_out: int = 0, cached_in: int = 0, cache_write_in: int = 0,
+        duration_api_ms: int = 0,
+    ) -> None:
         super().__init__(detail)
         self.detail = detail
+        self.cost_usd = cost_usd
+        self.tokens_in = tokens_in
+        self.tokens_out = tokens_out
+        self.cached_in = cached_in
+        self.cache_write_in = cache_write_in
+        self.duration_api_ms = duration_api_ms
 
 
 class ChatModel(Protocol):

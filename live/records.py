@@ -74,12 +74,21 @@ class RunRecord(BaseModel):
     #: apply: such a record's cost needs re-pricing. 0 for records that predate the field.
     max_prompt_in: int = 0
     cost_usd: str
-    #: Where `cost_usd` came from: "cli" when the model reported each call's cost itself
-    #: (the Claude CLI's `total_cost_usd`, summed over the calls that reported one; it
+    #: Where `cost_usd` came from: "cli" means the CLI's own figure: the Claude CLI's
+    #: `total_cost_usd` per call, quantised to 1e-10 USD and summed over the calls that
+    #: reported one, failed billed calls included (it
     #: prices 1-hour cache writes, which the table does not), "table" when it is priced
     #: from the token counts by `live.pricing.cost`. Records that predate the field read
     #: "table".
     cost_source: Literal["cli", "table"] = "table"
+    #: Replies that held `TOOL_CALLS:` but did not parse as tool calls (the CLI adapter's
+    #: text tool protocol); each was treated as a final answer.
+    protocol_misses: int = 0
+    #: Provider-reported API time summed over the run's calls; 0 when not reported.
+    duration_api_ms: int = 0
+    #: Input tokens of the CLI leak probe run once by this process before its first paid
+    #: call (`python -m live probe`); None for runs that made no probe (scripted, api:).
+    probe_tokens_in: int | None = None
     faults: dict[str, Any]
 
 
