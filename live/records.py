@@ -74,6 +74,12 @@ class RunRecord(BaseModel):
     #: apply: such a record's cost needs re-pricing. 0 for records that predate the field.
     max_prompt_in: int = 0
     cost_usd: str
+    #: Where `cost_usd` came from: "cli" when the model reported each call's cost itself
+    #: (the Claude CLI's `total_cost_usd`, summed over the calls that reported one; it
+    #: prices 1-hour cache writes, which the table does not), "table" when it is priced
+    #: from the token counts by `live.pricing.cost`. Records that predate the field read
+    #: "table".
+    cost_source: Literal["cli", "table"] = "table"
     faults: dict[str, Any]
 
 

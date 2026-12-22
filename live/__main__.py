@@ -15,6 +15,13 @@
           scores the validate-and-reject arm derived from a full-harness file (see
           live/derive.py); the derived records are never written.
 
+`--model claude-haiku-5-5` (the default) runs Claude Haiku 5.5 through the Claude Code CLI
+(`live/cli_model.py`): every live call goes that way, and no other model is accepted.
+`--model api:claude-haiku-5-5` keeps the API-key adapter (`live/anthropic_model.py`),
+which is not used for the book's measurements. A run's `cost_usd` is the CLI's own
+reported cost when the calls carried one (`cost_source: cli`), else it is priced from the
+token counts (`cost_source: table`).
+
 `--model scripted:<fixture.json>` replays a fixture (`{"turns": [{"text", "tool_calls":
 [{"id","name","arguments"}], "tokens_in", "tokens_out", "cached_in", "cache_write_in"}]}`)
 for tests; each run gets a fresh copy. `--budget` and `--runs-dir` point elsewhere for
@@ -29,8 +36,8 @@ repeat in the file and re-run with `--start-repeat <that> --tickets <only the mi
 Tickets, labels and faults are validated before the first paid call.
 
 Every run is charged in the budget before it starts. When the cap stops the run, the
-records already written stay, and the exit status is 1. The API key is read by the model
-adapter alone and is never printed or recorded.
+records already written stay, and the exit status is 1. The API key (api: path only) is
+read by the model adapter alone and is never printed or recorded.
 """
 
 from __future__ import annotations
@@ -60,6 +67,7 @@ from live.variants import BARE, FULL, Variant, without
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL = "claude-haiku-5-5"
 SCRIPTED = "scripted"
+API = "api:"
 KIT = "kit"
 
 ModelFactory = Callable[[], ChatModel]
@@ -93,14 +101,35 @@ def _scripted(path: Path) -> ModelFactory:
 
 
 def model_factory(spec: str, faults: Faults) -> ModelFactory:
+    """The model each run gets, by `--model`:
+
+    - `scripted:<fixture>`: a replay, for tests.
+    - `api:<model>`: the API-key adapter. With `provider_503` faults it gets
+      `max_retries=0`, so the SDK's own retries do not hide the storm.
+    - anything else: the Claude CLI adapter, which accepts only claude-haiku-5-5
+      (ValueError otherwise, before any run). The CLI retries internally and that cannot
+      be switched off; it is acceptable because `provider_503` is injected by the fault
+      wrapper around the model, so the CLI never sees those failures.
+    """
     if spec.startswith("scripted:"):
         return _scripted(Path(spec.partition(":")[2]))
-    cost(spec, 0, 0, 0)  # KeyError now, not after a paid run, for a model without prices
+    if spec.startswith(API):
+        name = spec.removeprefix(API)
+        cost(name, 0, 0, 0)  # KeyError now, not after a paid run, for a model without prices
+
+        def make_api() -> ChatModel:
+            from live.anthropic_model import HaikuModel  # only this path needs the SDK
+
+            return HaikuModel(name, max_retries=0 if faults.provider_503 > 0 else 2)
+
+        return make_api
+    from live.cli_model import ClaudeCliModel
+
+    ClaudeCliModel(spec)  # ValueError now, not after a run, for any model but Haiku 5.5
+    cost(spec, 0, 0, 0)  # the table fallback needs prices too
 
     def make() -> ChatModel:
-        from live.anthropic_model import HaikuModel  # only a real model needs the SDK
-
-        return HaikuModel(spec, max_retries=0 if faults.provider_503 > 0 else 2)
+        return ClaudeCliModel(spec)
 
     return make
 
@@ -133,8 +162,13 @@ def _tickets(only: str | None) -> list[Ticket]:
 
 
 def priced(rec: RunRecord) -> RunRecord:
-    """REC with `cost_usd` filled. The one place a run's cost is set. A scripted run costs 0."""
-    if rec.model == SCRIPTED:
+    """REC with `cost_usd` filled. The one place a run's cost is set. A scripted run costs 0.
+
+    A record whose `cost_source` is "cli" already holds the sum of the CLI's own reported
+    costs, which is authoritative (it prices 1-hour cache writes; the table does not), so
+    it is kept. Otherwise the cost is priced from the token counts.
+    """
+    if rec.model == SCRIPTED or rec.cost_source == "cli":
         return rec
     usd = cost(rec.model, rec.tokens_in, rec.tokens_out, rec.cached_in, rec.cache_write_in)
     return rec.model_copy(update={"cost_usd": str(usd)})

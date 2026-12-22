@@ -17,6 +17,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Protocol
 
 
@@ -35,6 +36,10 @@ class ModelTurn:
     reads and cache writes together. `cached_in` is the part read from the prompt cache
     and `cache_write_in` the part written to it, so the uncached remainder is
     `tokens_in - cached_in - cache_write_in`. Each part has its own price.
+
+    `cost_usd` is what the provider itself reported the call cost, when it reports one
+    (the Claude CLI does); None otherwise, and the run is then priced from the token
+    counts (`live.pricing`).
     """
 
     text: str
@@ -43,7 +48,16 @@ class ModelTurn:
     tokens_out: int
     cached_in: int
     cache_write_in: int = 0
+    cost_usd: Decimal | None = None
     raw: object = field(default=None, compare=False, repr=False)
+
+
+class ProviderFailed(Exception):
+    """A model call raised. Carries the provider's error as text."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
 
 
 class ChatModel(Protocol):

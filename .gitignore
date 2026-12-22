@@ -11,3 +11,6 @@ build/
 CLAUDE.md
 AGENTS.md
 .claude/
+
+# The Claude CLI adapter's per-call empty working directories (live/cli_model.py).
+runs/.cli-cwd/

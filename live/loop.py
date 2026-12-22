@@ -44,7 +44,7 @@ from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
 from live.faults import NO_FAULTS, Faults, scale_ceilings, wrap
-from live.model import ChatModel, ModelTurn
+from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
 from live.tickets import Ticket
 from live.variants import Variant, ablate
@@ -191,14 +191,6 @@ def tool_schemas(artifacts: Artifacts) -> list[dict[str, object]]:
 # ---------------------------------------------------------------- one run
 
 
-class ProviderFailed(Exception):
-    """A model call raised. Carries the provider's error as text."""
-
-    def __init__(self, detail: str) -> None:
-        super().__init__(detail)
-        self.detail = detail
-
-
 @dataclass
 class _Tally:
     model: ChatModel
@@ -212,6 +204,9 @@ class _Tally:
     cached_in: int = 0
     cache_write_in: int = 0
     max_prompt_in: int = 0
+    #: The sum of the provider-reported costs (`ModelTurn.cost_usd`) of the calls that
+    #: carried one; None when none did, and the run is priced from its tokens instead.
+    cost_usd: Decimal | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
@@ -234,6 +229,8 @@ class _Tally:
         self.cached_in += turn.cached_in
         self.cache_write_in += turn.cache_write_in
         self.max_prompt_in = max(self.max_prompt_in, turn.tokens_in)
+        if turn.cost_usd is not None:
+            self.cost_usd = (self.cost_usd or Decimal(0)) + turn.cost_usd
         if self.state is not None:
             # The harness's own bounds count model calls (Chapter 13), so they are paid
             # into the run's journal like any other spend.
@@ -387,7 +384,10 @@ def run_ticket(
             first_final_passed=first_final_passed,
             tokens_in=tally.tokens_in, tokens_out=tally.tokens_out,
             cached_in=tally.cached_in, cache_write_in=tally.cache_write_in,
-            max_prompt_in=tally.max_prompt_in, cost_usd="0", faults=fault_record(),
+            max_prompt_in=tally.max_prompt_in,
+            cost_usd="0" if tally.cost_usd is None else str(tally.cost_usd),
+            cost_source="table" if tally.cost_usd is None else "cli",
+            faults=fault_record(),
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
