@@ -14,17 +14,19 @@
     score --as reject runs/chNN/full.jsonl
           scores the validate-and-reject arm derived from a full-harness file (see
           live/derive.py); the derived records are never written.
-    probe [--model claude-haiku-5-5]
+    probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
           is about 656, see live/cli_model.py), the sign that context leaked in.
 
-`--model claude-haiku-5-5` (the default) runs Claude Haiku 5.5 through the Claude Code CLI
-(`live/cli_model.py`): every live call goes that way, and no other model is accepted.
-`--model api:claude-haiku-5-5` keeps the API-key adapter (`live/anthropic_model.py`),
-which is not used for the book's measurements. A run's `cost_usd` is the CLI's own
+`--model claude-haiku-5-5` (the default; also `api:claude-haiku-5-5`) runs Claude Haiku 5.5
+through the Anthropic API with native tool calling (`live/anthropic_model.py`, key in
+HARNESS_ANT_API_KEY): the book's numbers come from this path. `--model cli:claude-haiku-5-5`
+runs it through the Claude Code CLI (`live/cli_model.py`, a text tool protocol), the
+secondary path for cross-checks. No other model is accepted. Every record carries
+`model_path` ("api", "cli" or "scripted"). A run's `cost_usd` is the CLI's own
 reported cost when the calls carried one (`cost_source: cli`), else it is priced from the
-token counts (`cost_source: table`). On the CLI path, run, price and noise make the probe
+token counts (`cost_source: table`). On the cli: path, run, price and noise make the probe
 call once per process before the first paid run, stop (exit 1) if it fails, and record
 its input tokens as `probe_tokens_in` in every record. The probe is not charged in the
 budget (it is not a run).
@@ -43,7 +45,7 @@ repeat in the file and re-run with `--start-repeat <that> --tickets <only the mi
 Tickets, labels and faults are validated before the first paid call.
 
 Every run is charged in the budget before it starts. When the cap stops the run, the
-records already written stay, and the exit status is 1. The API key (api: path only) is
+records already written stay, and the exit status is 1. The API key (api path only) is
 read by the model adapter alone and is never printed or recorded.
 """
 
@@ -57,6 +59,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from live import budget
 from live.budget import BudgetExceeded
@@ -75,6 +78,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL = "claude-haiku-5-5"
 SCRIPTED = "scripted"
 API = "api:"
+CLI = "cli:"
 KIT = "kit"
 
 ModelFactory = Callable[[], ChatModel]
@@ -94,16 +98,16 @@ _PROBED: dict[str, int] = {}
 
 def probe_tokens(spec: str, *, again: bool = False) -> int | None:
     """The leak probe's input tokens for SPEC, run once per process (AGAIN forces a new
-    call); None for models that do not go through the CLI. ProbeFailed when the call
-    fails or the count passes the limit."""
-    if spec.startswith("scripted:") or spec.startswith(API):
+    call); None for models that do not go through the CLI (only `cli:` specs do).
+    ProbeFailed when the call fails or the count passes the limit."""
+    if model_path(spec) != "cli":
         return None
     if again or spec not in _PROBED:
         from live.cli_model import PROBE_MAX_TOKENS_IN, ClaudeCliModel
         from live.model import ProviderFailed
 
         try:
-            n = ClaudeCliModel(spec).probe()
+            n = ClaudeCliModel(spec.removeprefix(CLI)).probe()
         except ProviderFailed as exc:
             raise ProbeFailed(f"probe call failed: {exc.detail}") from None
         if n > PROBE_MAX_TOKENS_IN:
@@ -113,6 +117,14 @@ def probe_tokens(spec: str, *, again: bool = False) -> int | None:
             )
         _PROBED[spec] = n
     return _PROBED[spec]
+
+
+def model_path(spec: str) -> Literal["api", "cli", "scripted"]:
+    """Which adapter SPEC selects: `scripted:` a fixture, `cli:` the Claude CLI, anything
+    else (a bare model or `api:`) the native API adapter."""
+    if spec.startswith("scripted:"):
+        return "scripted"
+    return "cli" if spec.startswith(CLI) else "api"
 
 
 def _scripted(path: Path) -> ModelFactory:
@@ -142,17 +154,19 @@ def model_factory(spec: str, faults: Faults) -> ModelFactory:
     """The model each run gets, by `--model`:
 
     - `scripted:<fixture>`: a replay, for tests.
-    - `api:<model>`: the API-key adapter. With `provider_503` faults it gets
-      `max_retries=0`, so the SDK's own retries do not hide the storm.
-    - anything else: the Claude CLI adapter, which accepts only claude-haiku-5-5
-      (ValueError otherwise, before any run). The CLI retries internally and that cannot
+    - `<model>` or `api:<model>` (the default): the native API adapter, which accepts only
+      claude-haiku-5-5 (ValueError otherwise, before any run). With `provider_503` faults
+      it gets `max_retries=0`, so the SDK's own retries do not hide the storm.
+    - `cli:<model>`: the Claude CLI adapter, same single model. The CLI retries internally and that cannot
       be switched off; it is acceptable because `provider_503` is injected by the fault
       wrapper around the model, so the CLI never sees those failures.
     """
     if spec.startswith("scripted:"):
         return _scripted(Path(spec.partition(":")[2]))
-    if spec.startswith(API):
+    if model_path(spec) == "api":
         name = spec.removeprefix(API)
+        if name != DEFAULT_MODEL:
+            raise ValueError(f"only {DEFAULT_MODEL} is accepted, not {name!r}")
         cost(name, 0, 0, 0)  # KeyError now, not after a paid run, for a model without prices
 
         def make_api() -> ChatModel:
@@ -163,11 +177,12 @@ def model_factory(spec: str, faults: Faults) -> ModelFactory:
         return make_api
     from live.cli_model import ClaudeCliModel
 
-    ClaudeCliModel(spec)  # ValueError now, not after a run, for any model but Haiku 5.5
-    cost(spec, 0, 0, 0)  # the table fallback needs prices too
+    name = spec.removeprefix(CLI)
+    ClaudeCliModel(name)  # ValueError now, not after a run, for any model but Haiku 5.5
+    cost(name, 0, 0, 0)  # the table fallback needs prices too
 
     def make() -> ChatModel:
-        return ClaudeCliModel(spec)
+        return ClaudeCliModel(name)
 
     return make
 
@@ -247,6 +262,7 @@ def execute(
     out: Path,
     budget_path: Path,
     probe_tokens_in: int | None = None,
+    model_path: Literal["api", "cli", "scripted"] | None = None,
 ) -> list[RunRecord]:
     """Run each repeat of each ticket, appending every record to OUT as it ends.
     BudgetExceeded propagates after the records so far are on disk."""
@@ -257,7 +273,8 @@ def execute(
             rec = priced(run_ticket(
                 ticket, make_model(), variant, chapter=chapter, repeat=repeat,
                 faults=faults, budget_path=budget_path,
-            )).model_copy(update={"probe_tokens_in": probe_tokens_in})
+            )).model_copy(update={"probe_tokens_in": probe_tokens_in,
+                                 "model_path": model_path})
             append(out, rec)
             done.append(rec)
     return done
@@ -318,7 +335,9 @@ def _preflight(a: argparse.Namespace, tickets: Sequence[Ticket], variant: Varian
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--model", default=DEFAULT_MODEL,
+                   help="claude-haiku-5-5 or api:claude-haiku-5-5 (native API, the default), "
+                        "cli:claude-haiku-5-5 (Claude CLI, cross-check), scripted:<fixture>")
     p.add_argument("--faults", default="")
     p.add_argument("--budget", type=Path, default=budget.BUDGET, help=argparse.SUPPRESS)
     p.add_argument("--runs-dir", type=Path, default=ROOT / "runs", help=argparse.SUPPRESS)
@@ -343,7 +362,7 @@ def parser() -> argparse.ArgumentParser:
     n.add_argument("--repeats", type=int, default=3)
     _common(n)
     pb = sub.add_parser("probe")
-    pb.add_argument("--model", default=DEFAULT_MODEL)
+    pb.add_argument("--model", default=CLI + DEFAULT_MODEL)
     s = sub.add_parser("score")
     s.add_argument("file", type=Path)
     s.add_argument("--as", dest="as_", choices=["reject"], default=None)
@@ -374,7 +393,8 @@ def _execute_and_print(
     probe = probe_tokens(a.model)
     try:
         done = execute(tickets, variant, chapter=chapter, repeats=repeats, faults=faults,
-                       make_model=make, out=out, budget_path=a.budget, probe_tokens_in=probe)
+                       make_model=make, out=out, budget_path=a.budget, probe_tokens_in=probe,
+                       model_path=model_path(a.model))
     except BudgetExceeded as exc:
         print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
               f"the records already written stay in {out}.", file=sys.stderr)
@@ -413,7 +433,8 @@ def _noise(a: argparse.Namespace) -> int:
         for key, reps in groups.items():
             got[key] = execute(tickets, FULL, chapter=KIT, repeats=list(reps), faults=faults,
                                make_model=make, out=kit / f"noise-{key}.jsonl",
-                               budget_path=a.budget, probe_tokens_in=probe)
+                               budget_path=a.budget, probe_tokens_in=probe,
+                               model_path=model_path(a.model))
     except BudgetExceeded as exc:
         print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
               f"the records already written stay in {kit}.", file=sys.stderr)

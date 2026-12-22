@@ -9,7 +9,7 @@ import pytest
 
 from live.scan import main, scan
 
-ENV = "INQUEST_ANTHROPIC_API_KEY"
+ENV = "HARNESS_ANT_API_KEY"
 
 
 def fake_key() -> str:
@@ -152,3 +152,14 @@ def test_real_tickets_and_labels_scan_clean() -> None:
         assert scan([tickets, labels]) == []
     finally:
         sc.SUFFIXES = old
+
+
+def test_legacy_env_value_still_found_and_named(tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    val = "zz" + "q" * 30
+    monkeypatch.delenv(ENV, raising=False)
+    monkeypatch.setenv("INQUEST_ANTHROPIC_API_KEY", val)
+    f = plant(tmp_path, "a.jsonl", json.dumps({"note": val}) + "\n")
+    findings = scan([f])
+    assert len(findings) == 1 and "INQUEST_ANTHROPIC_API_KEY" in findings[0]
+    assert val not in findings[0]

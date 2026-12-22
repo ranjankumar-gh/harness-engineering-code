@@ -296,7 +296,7 @@ def test_child_env_is_an_allowlist() -> None:
         "PATH": "p", "SystemRoot": "C:/Windows", "USERPROFILE": "u", "TEMP": "t",
         "ANTHROPIC_API_KEY": "sk-secret", "ANTHROPIC_MODEL": "claude-opus-5-5",
         "ANTHROPIC_BASE_URL": "http://x", "CLAUDE_CODE_USE_BEDROCK": "1",
-        "INQUEST_ANTHROPIC_API_KEY": "sk-other", "PYTHONPATH": "x",
+        "HARNESS_ANT_API_KEY": "sk-other", "PYTHONPATH": "x",
     }
     env = cli_model.child_env(parent)
     assert env == {"PATH": "p", "SYSTEMROOT": "C:/Windows", "USERPROFILE": "u", "TEMP": "t",
@@ -360,10 +360,11 @@ def test_probe_runs_once_and_is_recorded(model: ClaudeCliModel,
                                       cacheCreationInputTokens=0)
     fake = install(monkeypatch, FakeRun(small))
     monkeypatch.setattr(cli, "_PROBED", {})
-    assert cli.probe_tokens(HAIKU) == 9
-    assert cli.probe_tokens(HAIKU) == 9 and len(fake.calls) == 1  # once per process
+    assert cli.probe_tokens("cli:" + HAIKU) == 9
+    assert cli.probe_tokens("cli:" + HAIKU) == 9 and len(fake.calls) == 1  # once per process
     assert cli.probe_tokens("scripted:x.json") is None
     assert cli.probe_tokens("api:claude-haiku-5-5") is None
+    assert cli.probe_tokens(HAIKU) is None  # a bare model is the API path
 
 
 def test_execute_records_probe_tokens(tmp_path: Path) -> None:
@@ -438,8 +439,33 @@ def test_model_factory_paths(model: ClaudeCliModel) -> None:
     from live.__main__ import model_factory
     from live.faults import NO_FAULTS
 
-    assert isinstance(model_factory(HAIKU, NO_FAULTS)(), ClaudeCliModel)
+    assert isinstance(model_factory("cli:" + HAIKU, NO_FAULTS)(), ClaudeCliModel)
+    with pytest.raises(ValueError, match="only claude-haiku-5-5"):
+        model_factory("cli:claude-sonnet-5", NO_FAULTS)
     with pytest.raises(ValueError, match="only claude-haiku-5-5"):
         model_factory("claude-sonnet-5", NO_FAULTS)
-    with pytest.raises(KeyError):
-        model_factory("api:claude-sonnet-5", NO_FAULTS)  # the API path still needs prices
+    with pytest.raises(ValueError, match="only claude-haiku-5-5"):
+        model_factory("api:claude-sonnet-5", NO_FAULTS)
+
+
+def test_model_path_selection() -> None:
+    from live.__main__ import model_path
+
+    assert model_path(HAIKU) == "api" and model_path("api:" + HAIKU) == "api"
+    assert model_path("cli:" + HAIKU) == "cli"
+    assert model_path("scripted:x.json") == "scripted"
+
+
+def test_execute_records_model_path(tmp_path: Path) -> None:
+    from live.__main__ import execute, model_factory
+    from live.faults import NO_FAULTS
+    from live.tickets import load_tickets
+    from live.variants import BARE
+
+    budget = tmp_path / "budget.yml"
+    budget.write_text("capped_model: x\ncap: 9\nused: {}\n", encoding="utf-8")
+    fixture = Path(__file__).parent / "fixtures" / "scripted-final.json"
+    done = execute(load_tickets()[:1], BARE, chapter="kit", repeats=[0], faults=NO_FAULTS,
+                   make_model=model_factory(f"scripted:{fixture}", NO_FAULTS),
+                   out=tmp_path / "o.jsonl", budget_path=budget, model_path="scripted")
+    assert [r.model_path for r in done] == ["scripted"]

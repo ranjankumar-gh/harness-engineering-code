@@ -6,7 +6,7 @@ The faults are about the world around the model, not about the model's judgment:
   drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Whether agent turn T
   drifts is a function of `fault_seed` and T alone, so bare and full decide alike.
 - `provider_503`: the first N agent-turn model calls raise `ProviderUnavailable`. When the
-  model is a `HaikuModel` (`--model api:...`), construct it with `max_retries=0`, or the
+  model is a `HaikuModel` (`--model claude-haiku-5-5` or `api:...`), construct it with `max_retries=0`, or the
   SDK's own retries hide the storm. The CLI enforces that; this module only documents it.
   The Claude CLI adapter retries inside the CLI, which is harmless here: these 503s are
   raised by this wrapper, around the model, and never reach the CLI. The loop does not

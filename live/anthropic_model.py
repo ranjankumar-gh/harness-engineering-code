@@ -1,7 +1,8 @@
 """The Claude Haiku 5.5 adapter. The only module in the repository that imports a provider.
 
-It reads its key from INQUEST_ANTHROPIC_API_KEY and nothing else: never the SDK's default
-variable, so a key set for another purpose is never spent here by accident. The key is
+It reads its key from HARNESS_ANT_API_KEY (the book's own key) and nothing else: never the
+SDK's default variable, so a key set for another purpose is never spent here by accident.
+It accepts only claude-haiku-5-5. The key is
 held as a SecretStr inside the client, never stored on this object, never logged, and
 scrubbed from any provider error before that error leaves this module.
 
@@ -27,7 +28,8 @@ from pydantic import SecretStr
 
 from live.model import ModelTurn, ToolCall
 
-KEY_ENV = "INQUEST_ANTHROPIC_API_KEY"
+KEY_ENV = "HARNESS_ANT_API_KEY"
+ONLY_MODEL = "claude-haiku-5-5"
 EPHEMERAL = {"type": "ephemeral"}
 
 
@@ -71,6 +73,8 @@ class HaikuModel:
     def __init__(
         self, model: str = "claude-haiku-5-5", max_tokens: int = 4096, max_retries: int = 2
     ) -> None:
+        if model != ONLY_MODEL:
+            raise ValueError(f"only {ONLY_MODEL} is accepted, not {model!r}")
         key = os.environ.get(KEY_ENV, "")
         if not key:
             raise RuntimeError(f"{KEY_ENV} not set")

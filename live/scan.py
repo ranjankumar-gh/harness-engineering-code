@@ -4,8 +4,9 @@
 
 Scans *.jsonl, *.json and *.md under the given paths (files or directories), skipping binary
 files. Flags `sk-ant-` keys, `Bearer ` tokens, `x-api-key` headers, `"api_key"` and
-`"authorization"` JSON keys with a non-empty value, and the value of INQUEST_ANTHROPIC_API_KEY
-(read once, stripped, ignored when shorter than 8 characters).
+`"authorization"` JSON keys with a non-empty value, and the value of HARNESS_ANT_API_KEY or
+INQUEST_ANTHROPIC_API_KEY
+(each read once, stripped, ignored when shorter than 8 characters).
 Placeholder values (`<...>`, REDACTED, `***`, `...`, empty, under 16 characters or with spaces)
 and prose such as "Bearer authentication" are not findings.
 
@@ -17,8 +18,8 @@ record. The allowlist is built at scan time: every domain of an address in `tick
 `.invalid`, `.localhost`), subdomains included. The finding never shows the address.
 
 The pattern checks always run. The env-value check works only if the committer's shell exports
-INQUEST_ANTHROPIC_API_KEY (the pre-commit hook inherits that shell's environment). A finding is `path:line: kind`; it never
-contains the secret. For `sk-ant-` keys it may show the first 6 characters and an ellipsis.
+HARNESS_ANT_API_KEY (the pre-commit hook inherits that shell's environment). A finding is
+`path:line: kind` and names the variable; it never contains the secret. For `sk-ant-` keys it may show the first 6 characters and an ellipsis.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-ENV_VAR = "INQUEST_ANTHROPIC_API_KEY"
+ENV_VARS = ("HARNESS_ANT_API_KEY", "INQUEST_ANTHROPIC_API_KEY")
 SUFFIXES = {".jsonl", ".json", ".md"}
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the fictional world's addresses live; their domains are allowlisted at scan time.
@@ -93,8 +94,11 @@ def _files(paths: Iterable[Path]) -> Iterator[Path]:
 
 
 def scan(paths: Iterable[Path]) -> list[str]:
-    env = os.environ.get(ENV_VAR, "").strip()
-    env = env if len(env) >= 8 else ""
+    envs: dict[str, str] = {}
+    for name in ENV_VARS:
+        val = os.environ.get(name, "").strip()
+        if len(val) >= 8:
+            envs[name] = val
     findings: list[str] = []
     allow = world_domains()
     plist = list(paths)
@@ -114,8 +118,9 @@ def scan(paths: Iterable[Path]) -> list[str]:
                     findings.append(f"{f}:{n}: {shown}")
             if any(not _allowed(m.group("d"), allow) for m in _EMAIL.finditer(line)):
                 findings.append(f"{f}:{n}: {EMAIL_FINDING}")
-            if env and env in line:
-                findings.append(f"{f}:{n}: {ENV_VAR} value")
+            for name, val in envs.items():
+                if val in line:
+                    findings.append(f"{f}:{n}: {name} value")
     return findings
 
 

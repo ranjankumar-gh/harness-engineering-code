@@ -87,8 +87,12 @@ class RunRecord(BaseModel):
     #: Provider-reported API time summed over the run's calls; 0 when not reported.
     duration_api_ms: int = 0
     #: Input tokens of the CLI leak probe run once by this process before its first paid
-    #: call (`python -m live probe`); None for runs that made no probe (scripted, api:).
+    #: call (`python -m live probe`); None for runs that made no probe (scripted, api).
     probe_tokens_in: int | None = None
+    #: Which adapter made the calls: "api" (native tool calling, HaikuModel), "cli" (the
+    #: Claude CLI's text tool protocol) or "scripted" (a fixture). None for records that
+    #: predate the field.
+    model_path: Literal["api", "cli", "scripted"] | None = None
     faults: dict[str, Any]
 
 
