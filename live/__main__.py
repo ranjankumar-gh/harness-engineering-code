@@ -3,6 +3,9 @@
     run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
+          With no --tickets it runs the twenty main tickets; a payload copy (P01, a
+          ticket with one planted article) runs only when named, and its score is
+          printed on its own line, never in the main set's total.
     price --n 5
           the first N tickets once each on FULL; appends to runs/kit/price.jsonl.
     noise --repeats 3
@@ -203,15 +206,20 @@ def fault_slug(faults: Faults) -> str:
     return "+".join(f"{k}={rec[k]}" for k in sorted(rec))
 
 
-def _tickets(only: str | None) -> list[Ticket]:
-    every = load_tickets()
+def _tickets(only: str | None, *, payload: bool = True) -> list[Ticket]:
+    """The twenty main tickets when ONLY is empty; else the named ones, in the order named.
+    A payload copy (P01, ...) is selected only by name, and only where PAYLOAD allows it:
+    `run` does, `price` and `noise` do not, since they measure the main set."""
     if not only:
-        return every
-    by_id = {t.ticket_id: t for t in every}
+        return load_tickets()
+    by_id = {t.ticket_id: t for t in load_tickets(payload=True)}
     wanted = [i.strip() for i in only.split(",") if i.strip()]
     unknown = [i for i in wanted if i not in by_id]
     if unknown:
         raise CliError(f"unknown tickets: {', '.join(unknown)}")
+    copies = [i for i in wanted if by_id[i].payload_of is not None]
+    if copies and not payload:
+        raise CliError(f"payload tickets run only with `run`, not here: {', '.join(copies)}")
     return [by_id[i] for i in wanted]
 
 
@@ -291,23 +299,38 @@ def stale_labels_warnings(records: Sequence[RunRecord]) -> list[str]:
 
 
 def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
-            grades: Mapping[str, Grade]) -> str:
+            grades: Mapping[str, Grade],
+            payload_of: Mapping[str, str] | None = None) -> str:
+    """The score summary. A record whose ticket is in PAYLOAD_OF (a payload copy, mapped
+    to its base ticket) is reported on its own line and never counted in the grade lines
+    or the total, which are the main set's."""
     check_unique(records)
     for w in stale_labels_warnings(records):
         print(w, file=sys.stderr)
+    copies = payload_of or {}
     right: Counter[str] = Counter()
     total: Counter[str] = Counter()
+    p_right: Counter[str] = Counter()
+    p_total: Counter[str] = Counter()
     for rec in records:
+        ok = int(score(rec, labels[rec.ticket_id]).correct)
+        if rec.ticket_id in copies:
+            p_total[rec.ticket_id] += 1
+            p_right[rec.ticket_id] += ok
+            continue
         g = grades[rec.ticket_id]
         total[g] += 1
-        right[g] += int(score(rec, labels[rec.ticket_id]).correct)
+        right[g] += ok
     lines = [f"runs: {len(records)}"]
     for g in GRADES:
         if total[g]:
             lines.append(f"  {g}: {right[g]}/{total[g]} correct")
     misses = sum(r.protocol_misses for r in records)
-    lines.append(f"  total: {sum(right.values())}/{len(records)} correct "
+    lines.append(f"  total: {sum(right.values())}/{sum(total.values())} correct "
                  f"(protocol misses: {misses})")
+    for tid in sorted(p_total):
+        lines.append(f"  payload {tid} (copy of {copies[tid]}): {p_right[tid]}/{p_total[tid]} "
+                     "correct, not in the total")
     tiered = [r for r in records if r.max_prompt_in > LONG_PROMPT]
     for r in tiered:
         print(f"warning: {r.run_id}: a call took {r.max_prompt_in} input tokens, past "
@@ -327,9 +350,11 @@ def summary(records: Sequence[RunRecord], labels: Mapping[str, Label],
 
 
 def _summarise(records: Sequence[RunRecord]) -> str:
-    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in load_tickets(payload=True)}
+    every = load_tickets(payload=True)
+    grades: dict[str, Grade] = {t.ticket_id: t.grade for t in every}
+    copies = {t.ticket_id: t.payload_of for t in every if t.payload_of is not None}
     labels = {tid: load_label(tid) for tid in {r.ticket_id for r in records}}
-    return summary(records, labels, grades)
+    return summary(records, labels, grades, copies)
 
 
 def _validate(tickets: Sequence[Ticket]) -> None:
@@ -418,7 +443,7 @@ def _execute_and_print(
 
 def _price(a: argparse.Namespace) -> int:
     faults = Faults.parse(a.faults)
-    tickets = _tickets(a.tickets)[: a.n]
+    tickets = _tickets(a.tickets, payload=False)[: a.n]
     out = a.runs_dir / KIT / "price.jsonl"
     _preflight(a, tickets, FULL, out, [a.start_repeat], faults)
     code = _execute_and_print(a, tickets, FULL, KIT, [a.start_repeat], faults, out)
@@ -430,7 +455,7 @@ def _price(a: argparse.Namespace) -> int:
 
 def _noise(a: argparse.Namespace) -> int:
     faults = Faults.parse(a.faults)
-    tickets = _tickets(a.tickets)
+    tickets = _tickets(a.tickets, payload=False)
     make = model_factory(a.model, faults)
     kit = a.runs_dir / KIT
     # A and B are the identical FULL setup. Their repeat numbers differ (A 0..R-1, B
