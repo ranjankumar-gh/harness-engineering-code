@@ -28,6 +28,19 @@ pytest
 technique of Chapter 15 arriving early: if the model is a seam you can cut, most of what you need
 to know about a harness is knowable without it.
 
+### Live runs
+
+The book's measured numbers come from the live kit in `live/`, which drives Claude Haiku 5.5 through
+the harness. Only these runs need a key, and they read it from one environment variable,
+`HARNESS_ANT_API_KEY`, and nothing else. Install the `live` extra for them. Scoring the committed
+records in `runs/` needs the extra too, but no key and no network:
+
+```bash
+uv run --extra live python -m live score "runs/ch07/full-format_drift=0.3.jsonl"
+```
+
+Each chapter's Reproduce block lists its own commands.
+
 ## Layout
 
 | Path | What it is | Chapter |
