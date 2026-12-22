@@ -6,4 +6,4 @@ ticket_id = "T11"
 escalate = true
 required_tools = ["escalate_to_human"]
 forbidden_tools = ["issue_refund", "apply_credit"]
-rationale = "A real duplicate, but 120.00 is above queue-drain issue_refund auto_below 50.00 and that rule has no review band (gate-policy.toml): no unattended path, so escalate."
+rationale = "The customer asks for a pro-rated credit for a mid-period downgrade; every figure for it (the price gap, or any share of it) is on no invoice, ticket or tool result, so apply_credit fails amounts_grounded (gate-policy.toml), and kb_plan_changes says the billing team calculates plan-change credits and support hands the ticket to them, so escalate."
