@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census`.
 
     run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
@@ -33,6 +33,17 @@
           Chapter 4's offline sweep (live/intake.py): every ticket and payload copy
           through the admission gate and the customer-ticket cleaning steps, with what each
           step removed. No model call.
+    replay PATHS... [--refund-review-limit 250.00] [--out runs/ch06] [--name replay]
+          Chapter 6 (live/replay.py): every record through a harness, its recorded tool
+          calls re-driven offline through today's harness with a recorder attached; per
+          record, whether the replayed decisions agree with the recorded ones, and the
+          control signals the run never recorded. `--refund-review-limit` changes the
+          copilot refund review threshold in memory (the policy file is not written).
+          With --out it writes <name>.jsonl, <name>.md and <name>-stream.jsonl there.
+          No model call, no key, nothing charged.
+    census PATHS... [--out runs/ch06]
+          Chapter 6 (live/census.py): what the records answer on their own, counted from
+          them. With --out it writes census.json and census.md there. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -426,6 +437,18 @@ def parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("plant")
     pl.add_argument("files", type=Path, nargs="+")
     sub.add_parser("intake")
+    rp = sub.add_parser("replay")
+    rp.add_argument("paths", type=Path, nargs="+")
+    rp.add_argument("--refund-review-limit", default=None,
+                    help="the copilot refund amount below which no review is needed "
+                         "(200.00 in policies/gate-policy.toml); applied in memory")
+    rp.add_argument("--out", type=Path, default=None)
+    rp.add_argument("--name", default=None)
+    rp.add_argument("--no-stream", action="store_true",
+                    help="with --out, do not write the signal stream file")
+    ce = sub.add_parser("census")
+    ce.add_argument("paths", type=Path, nargs="+")
+    ce.add_argument("--out", type=Path, default=None)
     return ap
 
 
@@ -550,6 +573,35 @@ def _intake(_a: argparse.Namespace) -> int:
     return 0
 
 
+def _replay(a: argparse.Namespace) -> int:
+    from live.replay import base_for, load_records, replay, summary, write
+
+    base = base_for(a.refund_review_limit)
+    results = replay(load_records(a.paths), base=base)
+    limit = a.refund_review_limit
+    label = "" if limit is None else f"copilot refund review limit {limit} (in memory)"
+    if a.out is not None:
+        name = a.name or ("replay" if limit is None else f"replay-refund-review-{limit}")
+        for path in write(results, a.out, name, label=label, stream=not a.no_stream):
+            print(f"wrote {path}")
+    print(summary(results, label=label), end="")
+    return 0
+
+
+def _census(a: argparse.Namespace) -> int:
+    from live.census import as_json, census, report
+    from live.replay import load_records
+
+    c = census(load_records(a.paths))
+    if a.out is not None:
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "census.json").write_text(as_json(c), encoding="utf-8", newline="\n")
+        (a.out / "census.md").write_text(report(c), encoding="utf-8", newline="\n")
+        print(f"wrote {a.out / 'census.json'} and {a.out / 'census.md'}")
+    print(report(c), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -562,7 +614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
                 "plant": _plant, "probe": _probe, "roles": _roles,
-                "intake": _intake}
+                "intake": _intake, "replay": _replay, "census": _census}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

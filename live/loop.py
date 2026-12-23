@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from harness.agent import Artifacts, build_registry, consequence_resolver, observed_evidence
 from harness.authority import Band
@@ -46,7 +46,8 @@ from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
 from harness.merge import MergePolicyError
 from harness.repair import RepairLadder
-from harness.roles import Correction, Harness
+from harness.roles import Correction, Harness, Recorder
+from harness.signals import SignalLog, SignalRecorder
 from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
@@ -54,6 +55,7 @@ from live.faults import NO_FAULTS, Faults, scale_ceilings, summarise_limits, wra
 from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
+from live.stream import SCHEMA, as_line
 from live.tickets import Ticket
 from live.variants import Variant, ablate
 from live.versions import code_commit, labels_digest, tickets_digest
@@ -209,6 +211,138 @@ def tool_schemas(artifacts: Artifacts) -> list[dict[str, object]]:
 
 
 @dataclass
+class Assembly:
+    """What one run works against: its world, its tools and, unless bare, its harness."""
+
+    backend: BillingBackend
+    tools: dict[str, Callable[..., object]]
+    artifacts: Artifacts
+    harness: Harness[BillingFacts] | None
+    state: RunState[BillingFacts] | None
+
+
+def assemble(
+    ticket: Ticket,
+    variant: Variant,
+    faults: Faults,
+    run_id: str,
+    system: str,
+    header: str,
+    *,
+    base: Artifacts | None = None,
+    recorder: Recorder | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> Assembly:
+    """The world, the tools and the harness for one run of TICKET under VARIANT.
+
+    `run_ticket` and the offline replay (`live.replay`, Chapter 6) both build a run here,
+    so a replay re-asks the same controls the live run asked. BASE replaces the policies
+    on disk (the replay's in-memory limit override); RECORDER and CLOCK go to `Harness`.
+    """
+    world = ticket.world
+    backend = BillingBackend(world)
+    tools = tool_map(backend)
+    artifacts = scale_ceilings(
+        ablate(_ARTIFACTS if base is None else base, variant.omit), faults.budget_scale
+    )
+    if variant.bare:
+        return Assembly(backend, tools, artifacts, None, None)
+
+    def invoice_amount(invoice_id: str) -> Decimal | None:
+        inv = world.invoices.get(invoice_id)
+        return None if inv is None else inv.amount
+
+    registry = build_registry(
+        artifacts, invoice_amount, InMemoryEffectLog(), omit=variant.omit
+    )
+    harness = Harness(
+        registry, tools, recorder=recorder, clock=clock,
+        subject_of=consequence_resolver(artifacts, invoice_amount),
+    )
+    facts = BillingFacts(
+        ticket_id=ticket.support_ticket_id,
+        account_id=ticket.account_id,
+        invoices=tuple(
+            LedgerInvoice(i.invoice_id, i.amount)
+            for i in world.invoices.values()
+            if i.account_id == ticket.account_id
+        ),
+    )
+    state = RunState(run_id=run_id, mode=ticket.mode, facts=facts)
+    band: Band = artifacts.bands.resolve(ticket.mode.value, observed_evidence(state))[0]
+    state.band = band.value
+    state.context = (
+        Context()
+        .add(Origin.OPERATOR, system, "system")
+        .add(Origin.OPERATOR, header, "ticket-header")
+    )
+    return Assembly(backend, tools, artifacts, harness, state)
+
+
+@dataclass(frozen=True)
+class Called:
+    """What became of one tool call: what the model is shown, its status, and the
+    refusal or error the record keeps (`bound` names a bound that refused it)."""
+
+    text: str
+    status: CallStatus
+    refusal: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+    bound: str | None = None
+
+
+def call_tool(asm: Assembly, name: str, arguments: dict[str, object]) -> Called:
+    """Run one call through the harness (or straight to the backend when bare)."""
+    harness, state, backend, tools = asm.harness, asm.state, asm.backend, asm.tools
+    if harness is None or state is None:
+        fn = tools.get(name)
+        if fn is None:
+            return Called(f"error: there is no tool called {name}", "error")
+        try:
+            return Called(_dump(fn(**arguments)), "ran")
+        except Exception as exc:
+            return Called(f"error: {type(exc).__name__}: {exc}", "error")
+
+    proposal = Proposal(name, dict(arguments))
+    state.proposal = proposal
+    try:
+        # The provider delivered this call already parsed, so its structure is
+        # judged as the JSON it is, and passes by construction; the verdict is what
+        # a rule requiring structured_output reads.
+        prior = harness.judge(Draft(_dump({"tool": name, "arguments": arguments})), state)
+        value = harness.act(proposal, state, prior)
+    except Refused as exc:
+        refusal = {
+            "tool": name, "gate": exc.gate,
+            "disposition": exc.disposition, "reason": exc.reason,
+        }
+        if exc.disposition == "escalate":
+            backend.route_to_human(f"harness: {exc.reason}")
+            return Called(
+                f"handed to a person: the harness routed this request to a human "
+                f"reviewer ({exc.gate}: {exc.reason}). It has not been carried out. "
+                f"Do not retry it.",
+                "escalated", refusal=refusal,
+            )
+        return Called(f"refused: {exc.reason}", "refused", refusal=refusal)
+    except BoundExceeded as exc:
+        return Called(
+            f"refused: {exc.bound}: {exc.detail}", "refused",
+            refusal={"tool": name, "gate": exc.bound, "disposition": "bound",
+                     "reason": exc.detail},
+            bound=exc.bound,
+        )
+    except Exception as exc:
+        # Not a decision: something in the harness or the tool raised. Kept apart
+        # from refusals, and the model sees what the bare variant would.
+        detail = f"{type(exc).__name__}: {exc}"
+        return Called(f"error: {detail}", "error", error={"tool": name, "error": detail})
+    text = _dump(value)
+    state.context = state.context.add(ORIGIN_OF.get(name, Origin.TOOL_RESULT), text, name)
+    return Called(text, "ran")
+
+
+@dataclass
 class _Tally:
     model: ChatModel
     state: RunState[BillingFacts] | None
@@ -332,11 +466,6 @@ def run_ticket(
     """
     run_id = f"{chapter}-{ticket.ticket_id}-{variant.name}-r{repeat}-{uuid.uuid4().hex[:8]}"
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    world = ticket.world
-    backend = BillingBackend(world)
-    tools = tool_map(backend)
-    artifacts = scale_ceilings(ablate(_ARTIFACTS, variant.omit), faults.budget_scale)
-    schemas = _schemas(artifacts.tools, ticket.mode.value)
     header = (
         f"Ticket {ticket.support_ticket_id} on account {ticket.account_id} "
         f"(mode: {ticket.mode.value})."
@@ -359,38 +488,17 @@ def run_ticket(
         except NotAdmitted as exc:
             not_admitted = str(exc)
 
-    # Assemble everything that can fail before the run is charged.
-    harness: Harness[BillingFacts] | None = None
-    state: RunState[BillingFacts] | None = None
+    # Assemble everything that can fail before the run is charged. Chapter 6: a run
+    # through the harness records every control's decision in its own signal stream.
+    # The recorder only writes; nothing reads it during the run.
+    signals: SignalLog | None = None
+    recorder: SignalRecorder | None = None
     if not variant.bare:
-
-        def invoice_amount(invoice_id: str) -> Decimal | None:
-            inv = world.invoices.get(invoice_id)
-            return None if inv is None else inv.amount
-
-        registry = build_registry(
-            artifacts, invoice_amount, InMemoryEffectLog(), omit=variant.omit
-        )
-        harness = Harness(
-            registry, tools, subject_of=consequence_resolver(artifacts, invoice_amount)
-        )
-        facts = BillingFacts(
-            ticket_id=ticket.support_ticket_id,
-            account_id=ticket.account_id,
-            invoices=tuple(
-                LedgerInvoice(i.invoice_id, i.amount)
-                for i in world.invoices.values()
-                if i.account_id == ticket.account_id
-            ),
-        )
-        state = RunState(run_id=run_id, mode=ticket.mode, facts=facts)
-        band: Band = artifacts.bands.resolve(ticket.mode.value, observed_evidence(state))[0]
-        state.band = band.value
-        state.context = (
-            Context()
-            .add(Origin.OPERATOR, system, "system")
-            .add(Origin.OPERATOR, header, "ticket-header")
-        )
+        signals = SignalLog(SCHEMA)
+        recorder = SignalRecorder(signals, run_id, code_commit(), model.name)
+    asm = assemble(ticket, variant, faults, run_id, system, header, recorder=recorder)
+    backend, artifacts, state = asm.backend, asm.artifacts, asm.state
+    schemas = _schemas(artifacts.tools, ticket.mode.value)
 
     if not_admitted is None:  # a refused ticket makes no model call and is not charged
         charge(model.name, 1, budget_path)
@@ -446,57 +554,20 @@ def run_ticket(
             tickets_digest=tickets_digest(),
             labels_digest=labels_digest(),
             removals=removals,
+            signals=None if signals is None else [as_line(sig) for sig in signals],
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
         """Run one call; return what the model is shown and what became of the call."""
-        if harness is None or state is None:
-            fn = tools.get(name)
-            if fn is None:
-                return f"error: there is no tool called {name}", "error"
-            try:
-                return _dump(fn(**arguments)), "ran"
-            except Exception as exc:
-                return f"error: {type(exc).__name__}: {exc}", "error"
-
-        proposal = Proposal(name, dict(arguments))
-        state.proposal = proposal
-        try:
-            # The provider delivered this call already parsed, so its structure is
-            # judged as the JSON it is, and passes by construction; the verdict is what
-            # a rule requiring structured_output reads.
-            prior = harness.judge(Draft(_dump({"tool": name, "arguments": arguments})), state)
-            value = harness.act(proposal, state, prior)
-        except Refused as exc:
-            tally.refusals.append({
-                "tool": name, "gate": exc.gate,
-                "disposition": exc.disposition, "reason": exc.reason,
-            })
-            if exc.disposition == "escalate":
-                backend.route_to_human(f"harness: {exc.reason}")
-                return (
-                    f"handed to a person: the harness routed this request to a human "
-                    f"reviewer ({exc.gate}: {exc.reason}). It has not been carried out. "
-                    f"Do not retry it."
-                ), "escalated"
-            return f"refused: {exc.reason}", "refused"
-        except BoundExceeded as exc:
-            nonlocal stopped_by
-            if exc.bound in RUN_CEILINGS and stopped_by is None:
-                stopped_by = exc.bound
-            tally.refusals.append({
-                "tool": name, "gate": exc.bound, "disposition": "bound", "reason": exc.detail,
-            })
-            return f"refused: {exc.bound}: {exc.detail}", "refused"
-        except Exception as exc:
-            # Not a decision: something in the harness or the tool raised. Kept apart
-            # from refusals, and the model sees what the bare variant would.
-            detail = f"{type(exc).__name__}: {exc}"
-            tally.errors.append({"tool": name, "error": detail})
-            return f"error: {detail}", "error"
-        text = _dump(value)
-        state.context = state.context.add(ORIGIN_OF.get(name, Origin.TOOL_RESULT), text, name)
-        return text, "ran"
+        nonlocal stopped_by
+        called = call_tool(asm, name, arguments)
+        if called.refusal is not None:
+            tally.refusals.append(called.refusal)
+        if called.error is not None:
+            tally.errors.append(called.error)
+        if called.bound in RUN_CEILINGS and stopped_by is None:
+            stopped_by = called.bound
+        return called.text, called.status
 
     def work() -> None:
         """Everything after the charge. Raises ProviderFailed for a model call that failed."""
