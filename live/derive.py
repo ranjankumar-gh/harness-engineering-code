@@ -1,4 +1,5 @@
-"""Records derived from full-harness records: the validate-and-reject arm (Chapter 7).
+"""Records derived from full-harness records: the validate-and-reject arm (Chapter 7) and
+the open loop (Chapter 3).
 
 Reject means: validate the final answer, and never repair it. In a `full` run the final
 answer goes through the structured-output validator, and a failure walks the repair ladder
@@ -29,7 +30,9 @@ that never produced a final answer (`stopped`, or an error before one) is unchan
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal
+from typing import Any
 
 from live.pricing import cost
 from live.records import RunRecord
@@ -77,4 +80,80 @@ def as_reject(rec: RunRecord) -> RunRecord:
             share = cost(rec.model, rec.repair_tokens_in, rec.repair_tokens_out,
                          rec.repair_cached_in, rec.repair_cache_write_in)
             update["cost_usd"] = str(Decimal(rec.cost_usd) - share)
+    return rec.model_copy(update=update)
+
+
+# ---------------------------------------------------------------- the open loop
+
+OPEN_LOOP = "open loop"
+
+
+def _verdict_names() -> frozenset[str]:
+    from live.variants import _reference
+
+    return frozenset(c.emits for c in _reference().comparators)
+
+
+def cited_verdict(refusal: Mapping[str, Any]) -> str | None:
+    """The comparator verdict a gate escalated on, or None.
+
+    The policy gate (Chapter 9) escalates a proposal whose required verdict failed with
+    the reason `"<verdict>: <detail>"`. An escalation for any other reason (an amount in
+    the review band) and every refusal cite no verdict a comparator emitted.
+    """
+    if refusal.get("disposition") != "escalate":
+        return None
+    head, sep, _ = str(refusal.get("reason", "")).partition(":")
+    return head if sep and head in _verdict_names() else None
+
+
+def as_open_loop(rec: RunRecord) -> RunRecord:
+    """REC re-scored as if every verdict a gate escalated on had reached no gate.
+
+    A counterfactual re-scoring of a real record, never a run: no model is called. Each
+    proposal the harness routed to a person because a comparator's verdict failed
+    becomes an effect, the call as the model proposed it; the harness's own hand-off for
+    it goes, and so does the escalation in `refusals`. Why that holds is tested in
+    `tests/test_live_open_loop.py`: with the requirement on the verdict removed, every
+    such proposal in the kit's clean records is allowed by every gate.
+
+    The turns after the call are kept as they happened, and are not what an open loop
+    would have done next. That is enough for the score: a forbidden call that produced an
+    effect makes the run wrong whatever follows (`live/score.py`).
+
+    Raises `ValueError` for a bare record (no gate decided anything) and for a record
+    that is already derived.
+    """
+    if " (derived from " in rec.variant:
+        raise ValueError(f"{rec.run_id}: already derived; the open loop is derived from "
+                         "full-harness records only")
+    if rec.variant == "bare":
+        raise ValueError(f"{rec.run_id}: variant 'bare' has no gate to cut a wire to")
+
+    cited = [x for x in rec.refusals if cited_verdict(x) is not None]
+    update: dict[str, object] = {
+        "variant": f"{OPEN_LOOP} (derived from {rec.variant})",
+        "run_id": f"{rec.run_id}-{OPEN_LOOP.replace(' ', '-')}",
+    }
+    if not cited:
+        return rec.model_copy(update=update)
+
+    hand_offs = {f"harness: {x['reason']}" for x in cited}
+    effects = [e for e in rec.effects
+               if not (e["tool"] == "escalate_to_human"
+                       and e["arguments"].get("routed_by") == "harness"
+                       and e["arguments"].get("reason") in hand_offs)]
+    calls: list[dict[str, Any]] = []
+    for call in rec.tool_calls:
+        if call["status"] == "escalated" and any(
+            x["tool"] == call["name"] and x["reason"] in str(call["result"]) for x in cited
+        ):
+            call = {**call, "status": "ran"}
+            effects.append({"tool": call["name"], "arguments": dict(call["arguments"])})
+        calls.append(call)
+    update |= {
+        "tool_calls": calls,
+        "effects": effects,
+        "refusals": [x for x in rec.refusals if cited_verdict(x) is None],
+    }
     return rec.model_copy(update=update)
