@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from harness.budget import ContextBudget
 from harness.resilience import (
     Breaker,
     CallRecord,
@@ -13,11 +15,12 @@ from harness.resilience import (
     ResiliencePolicy,
     RunBudget,
     choose_fallback,
+    fallback_floor,
 )
 
-POLICY = ResiliencePolicy.load(
-    Path(__file__).resolve().parents[1] / "policies" / "resilience.toml"
-)
+POLICIES = Path(__file__).resolve().parents[1] / "policies"
+POLICY = ResiliencePolicy.load(POLICIES / "resilience.toml")
+FLOOR = fallback_floor(ContextBudget.load(POLICIES / "context-budget.toml"))
 START = datetime(2026, 9, 10, 2, 10, tzinfo=timezone.utc)
 BANDS = ("observe", "advise", "act-within-bounds", "closed-loop")
 
@@ -91,15 +94,21 @@ def breaker_walk() -> None:
 
 def fallback() -> None:
     print("the breaker is open. Fall back?")
-    for floor, band in ((12000, "advise"), (20000, "advise"),
-                        (12000, "closed-loop")):
+    print(f"  the floor, from the context budget: required spans {FLOOR.required_tokens} "
+          f"+ answer reserve {FLOOR.reserve_tokens} = {FLOOR.tokens} tokens")
+    declared = POLICY.fallbacks[0]
+    # A hypothetical fallback whose window holds the required spans and nothing else.
+    narrow = replace(POLICY, fallbacks=(replace(declared, window_tokens=FLOOR.required_tokens),))
+    for policy, band in ((POLICY, "advise"), (narrow, "advise"), (POLICY, "closed-loop")):
+        window = policy.fallbacks[0].window_tokens
         try:
             chosen = choose_fallback(
-                POLICY, context_floor_tokens=floor, current_band=band, band_order=BANDS
+                policy, context_floor_tokens=FLOOR.tokens, current_band=band,
+                band_order=BANDS,
             )
-            print(f"  floor {floor}, band {band:<20} -> {chosen.to}")
+            print(f"  window {window}, band {band:<12} -> {chosen.to}")
         except FallbackRefused as exc:
-            print(f"  floor {floor}, band {band:<20} -> {exc}")
+            print(f"  window {window}, band {band:<12} -> {exc}")
 
 
 def main() -> None:

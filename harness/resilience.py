@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Sequence
 
+from harness.budget import ContextBudget
 from harness.errors import HarnessError
 
 
@@ -289,6 +290,35 @@ class Breaker:
 
 
 # ------------------------------------------------------------- the fallback
+
+
+@dataclass(frozen=True)
+class FallbackFloor:
+    """What a fallback's window must hold, read from Chapter 5's context budget.
+
+    The required spans at their declared caps, which is what the floor gate refuses a run
+    without, plus the reserve the model answers in. A window that holds the spans and not
+    the reserve assembles and then has no room to reply.
+    """
+
+    required_labels: tuple[str, ...]
+    required_tokens: int
+    reserve_tokens: int
+
+    @property
+    def tokens(self) -> int:
+        return self.required_tokens + self.reserve_tokens
+
+
+def fallback_floor(budget: ContextBudget) -> FallbackFloor:
+    """The floor BUDGET sets for a fallback's window. The labels are the floor gate's own
+    (`ContextBudget.required_labels`), so the two cannot disagree about what is required."""
+    labels = budget.required_labels
+    return FallbackFloor(
+        required_labels=labels,
+        required_tokens=sum(budget.for_label(label).max_tokens for label in labels),
+        reserve_tokens=budget.reserve_for_output,
+    )
 
 
 def choose_fallback(

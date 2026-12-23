@@ -336,3 +336,56 @@ def test_the_run_budget_stops_the_loop_before_the_attempt_limit() -> None:
     run.budget.model_calls = POLICY.model_calls_per_run   # Chapter 13's name for it
     out = build(POLICY, always_503, READ, sleep=lambda _ms: None).invoke(run)
     assert out["status"] == EXHAUSTED, "the run budget wins over the per-call attempts"
+
+
+# ------------------------------------------- the floor a fallback must hold (v1.1)
+
+
+CONTEXT_BUDGET = Path(__file__).resolve().parents[1] / "policies" / "context-budget.toml"
+
+
+def _budget_file_sums() -> tuple[int, int]:
+    """The required spans and the reserve, summed straight from the TOML."""
+    import tomllib
+
+    raw = tomllib.loads(CONTEXT_BUDGET.read_text(encoding="utf-8"))
+    required = sum(int(s["max_tokens"]) for s in raw["span"] if s["requirement"] == "required")
+    return required, int(raw["reserve_for_output"])
+
+
+def test_fallback_floor_is_required_spans_plus_reserve_from_the_budget() -> None:
+    from harness.budget import ContextBudget
+    from harness.resilience import fallback_floor
+
+    floor = fallback_floor(ContextBudget.load(CONTEXT_BUDGET))
+    required, reserve = _budget_file_sums()
+    assert (floor.required_tokens, floor.reserve_tokens) == (required, reserve)
+    assert floor.tokens == required + reserve
+
+
+def test_fallback_floor_reads_the_same_spans_as_the_floor_gate() -> None:
+    from harness.budget import ContextBudget
+    from harness.components.assembly import FloorGate
+    from harness.resilience import fallback_floor
+
+    budget = ContextBudget.load(CONTEXT_BUDGET)
+    assert fallback_floor(budget).required_labels == FloorGate(budget).budget.required_labels
+
+
+def test_the_declared_fallback_clears_the_floor_and_a_narrower_one_is_refused() -> None:
+    from dataclasses import replace
+
+    from harness.budget import ContextBudget
+    from harness.resilience import fallback_floor
+
+    floor = fallback_floor(ContextBudget.load(CONTEXT_BUDGET))
+    declared = POLICY.fallbacks[0]
+    assert declared.window_tokens >= floor.tokens
+    chosen = choose_fallback(POLICY, context_floor_tokens=floor.tokens,
+                             current_band=declared.max_band, band_order=BANDS)
+    assert chosen == declared
+    for window in (floor.tokens - 1, floor.required_tokens):
+        narrow = replace(POLICY, fallbacks=(replace(declared, window_tokens=window),))
+        with pytest.raises(FallbackRefused, match="below the context floor"):
+            choose_fallback(narrow, context_floor_tokens=floor.tokens,
+                            current_band=declared.max_band, band_order=BANDS)

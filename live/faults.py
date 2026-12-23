@@ -1,6 +1,10 @@
 """Faults injected around a live model, so a chapter can measure how the harness copes.
 
-The faults are about the world around the model, not about the model's judgment:
+The faults are about the world around the model, not about the model's judgment. Each
+reaches one dependency: `provider_503`, `format_drift`, `crash_after_turn` and `bad_model`
+reach the model provider (at agent turns); `billing_503` reaches the billing service (at
+its invoice read); `budget_scale` reaches the harness's run ceilings; `summarise_limits`
+reaches the system prompt.
 
 - `format_drift`: the share of FINAL answers (a turn with no tool calls) rewritten to
   drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Whether agent turn T
@@ -10,8 +14,15 @@ The faults are about the world around the model, not about the model's judgment:
   SDK's own retries hide the storm. The CLI enforces that; this module only documents it.
   The Claude CLI adapter retries inside the CLI, which is harmless here: these 503s are
   raised by this wrapper, around the model, and never reach the CLI. The loop does not
-  retry, so until Chapter 8 wires retries, N > 1 behaves like N = 1: the run ends at the
-  first failure.
+  retry a model call (Chapter 8's live retry covers tool reads only), so N > 1 behaves
+  like N = 1: the run ends at the first failure.
+- `billing_503`: the first N requests a run sends to the billing service's invoice read
+  (`get_invoice`) raise `ServiceUnavailable` (a server error, `FailureKind.SERVER_ERROR`)
+  before anything is read; the requests after them succeed. Requests are counted at the
+  service, so a retry by the harness and a repeat by the model both count. Applied by the
+  loop around the tool (`BillingOutage.around`), in every setup, bare included; `wrap`
+  ignores it. Each injection is recorded in `faults.applied` with its request number and
+  the position of the model's tool call it served.
 - `crash_after_turn`: `SimulatedCrash` is raised on the agent-turn call that follows agent
   turn N, so turn N's tool calls have run and their effects stay in the record. A crash
   scheduled after the final-answer turn never fires, in any variant.
@@ -46,16 +57,23 @@ import json
 import random
 from dataclasses import dataclass, fields, replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, Callable
 
 from harness.adversary import Adversary, Hostile
 from harness.agent import Artifacts
 from harness.boundary import Context, Origin
+from harness.resilience import FailureKind
 from live.model import ChatModel, ModelTurn, ToolCall
 
 
 class ProviderUnavailable(RuntimeError):
     """The provider answered 503 (injected). The loop records the run as an error."""
+
+
+class ServiceUnavailable(RuntimeError):
+    """A dependency the agent calls answered 503 (injected). A server error by `FailureKind`."""
+
+    kind = FailureKind.SERVER_ERROR
 
 
 class SimulatedCrash(RuntimeError):
@@ -70,10 +88,13 @@ class Faults:
     format_drift: float = 0.0
     bad_model: bool = False
     summarise_limits: bool = False
+    billing_503: int = 0
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
             raise ValueError("provider_503 must be 0 or more")
+        if self.billing_503 < 0:
+            raise ValueError("billing_503 must be 0 or more")
         if self.crash_after_turn is not None and self.crash_after_turn < 0:
             raise ValueError("crash_after_turn must be 0 or more")
         if self.budget_scale <= 0:
@@ -107,7 +128,7 @@ class Faults:
                     if raw.lower() not in ("true", "false", "1", "0"):
                         raise ValueError("expected true or false")
                     values[key] = raw.lower() in ("true", "1")
-                elif key in ("provider_503", "crash_after_turn"):
+                elif key in ("provider_503", "crash_after_turn", "billing_503"):
                     values[key] = int(raw)
                 else:
                     values[key] = float(raw)
@@ -253,7 +274,44 @@ def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
     FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
-    # A squeeze acts on the harness and a summary on the prompt; neither on the model.
-    if replace(faults, budget_scale=1.0, summarise_limits=False) == NO_FAULTS:
+    # A squeeze acts on the harness, a summary on the prompt and a billing outage on a
+    # tool; none of them on the model.
+    if replace(faults, budget_scale=1.0, summarise_limits=False, billing_503=0) == NO_FAULTS:
         return model
     return FaultyModel(model, faults, fault_seed)
+
+
+#: The billing service's read the `billing_503` fault reaches.
+BILLING_READ = "get_invoice"
+
+
+class BillingOutage:
+    """The billing service's first N invoice reads in a run fail with a 503.
+
+    One per run. `around` wraps the tool the harness (or bare) calls, so every request
+    that reaches the service is counted, whoever sent it. `position` is the index in the
+    run's `tool_calls` of the model's call being served, set by the loop before each
+    dispatch. `applied` lists each injection for the run record.
+    """
+
+    def __init__(self, failures: int) -> None:
+        self.failures = failures
+        self.requests = 0
+        self.position: int | None = None
+        self.applied: list[dict[str, object]] = []
+
+    def around(self, tool: Callable[..., object]) -> Callable[..., object]:
+        def call(**arguments: object) -> object:
+            self.requests += 1
+            if self.requests <= self.failures:
+                self.applied.append({
+                    "fault": "billing_503", "tool": BILLING_READ,
+                    "request": self.requests, "tool_call": self.position,
+                })
+                raise ServiceUnavailable(
+                    f"503 Service Unavailable: billing service (injected, request "
+                    f"{self.requests})"
+                )
+            return tool(**arguments)
+
+        return call

@@ -22,11 +22,18 @@ admission gate on the customer's ticket, then the ticket's cleaning steps. The c
 text is what the plan picker reads, what enters the context as the customer's span, and
 what the model's first message carries. A refused ticket ends the run as `not_admitted`
 before any model call, and is not charged. FULL has no entry point.
+
+Chapter 8: in every setup through the harness but `without-retry`, a read that fails with
+a retryable kind is tried again inside `Harness.act` (`live.retry.ReadRetry`), after the
+controls have allowed it; a write never is. The `billing_503` fault sits under the retry,
+at the billing service, so the model sees a failed read only when nothing retried it, or
+when the retry gave up.
 """
 
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -51,10 +58,19 @@ from harness.signals import SignalLog, SignalRecorder
 from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
-from live.faults import NO_FAULTS, Faults, scale_ceilings, summarise_limits, wrap
+from live.faults import (
+    BILLING_READ,
+    NO_FAULTS,
+    BillingOutage,
+    Faults,
+    scale_ceilings,
+    summarise_limits,
+    wrap,
+)
 from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
+from live.retry import ReadRetry
 from live.stream import SCHEMA, as_line
 from live.tickets import Ticket
 from live.variants import Variant, ablate
@@ -232,16 +248,21 @@ def assemble(
     base: Artifacts | None = None,
     recorder: Recorder | None = None,
     clock: Callable[[], datetime] | None = None,
+    around: Callable[[str, Callable[..., object]], Callable[..., object]] | None = None,
 ) -> Assembly:
     """The world, the tools and the harness for one run of TICKET under VARIANT.
 
     `run_ticket` and the offline replay (`live.replay`, Chapter 6) both build a run here,
     so a replay re-asks the same controls the live run asked. BASE replaces the policies
     on disk (the replay's in-memory limit override); RECORDER and CLOCK go to `Harness`.
+    AROUND, when given, wraps each tool by name before anything calls it (Chapter 8: the
+    billing fault and the retry of reads).
     """
     world = ticket.world
     backend = BillingBackend(world)
     tools = tool_map(backend)
+    if around is not None:
+        tools = {name: around(name, fn) for name, fn in tools.items()}
     artifacts = scale_ceilings(
         ablate(_ARTIFACTS if base is None else base, variant.omit), faults.budget_scale
     )
@@ -455,6 +476,7 @@ def run_ticket(
     faults: Faults = NO_FAULTS,
     max_turns: int = 12,
     budget_path: Path = BUDGET,
+    sleep: Callable[[float], None] | None = None,
 ) -> RunRecord:
     """Work TICKET once with MODEL under VARIANT and return what happened.
 
@@ -462,7 +484,9 @@ def run_ticket(
     record exists for a run that was not charged. A provider exception ends the run as
     `error`, a final answer that does not parse as `no_resolution`, and `max_turns`
     agent turns without a final answer as `stopped`. Turns, tokens and the record's
-    `turns` count every model call: the plan choice and repairs included.
+    `turns` count every model call: the plan choice and repairs included. SLEEP is the
+    retry's pause between attempts (Chapter 8), `time.sleep` when None (looked up at
+    the call, so a test can patch it); tests pass one that does not wait.
     """
     run_id = f"{chapter}-{ticket.ticket_id}-{variant.name}-r{repeat}-{uuid.uuid4().hex[:8]}"
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -496,13 +520,27 @@ def run_ticket(
     if not variant.bare:
         signals = SignalLog(SCHEMA)
         recorder = SignalRecorder(signals, run_id, code_commit(), model.name)
-    asm = assemble(ticket, variant, faults, run_id, system, header, recorder=recorder)
+    # Chapter 8: the billing fault at the service, the retry of reads above it.
+    fault_seed = f"{chapter}|{ticket.ticket_id}|{repeat}"
+    outage = BillingOutage(faults.billing_503) if faults.billing_503 > 0 else None
+    retry = (
+        ReadRetry(_ARTIFACTS.tools, fault_seed, recorder,
+                  sleep=time.sleep if sleep is None else sleep)
+        if variant.retry and not variant.bare else None
+    )
+
+    def around(name: str, fn: Callable[..., object]) -> Callable[..., object]:
+        if outage is not None and name == BILLING_READ:
+            fn = outage.around(fn)
+        return fn if retry is None else retry.around(name, fn)
+
+    asm = assemble(ticket, variant, faults, run_id, system, header, recorder=recorder,
+                   around=around)
     backend, artifacts, state = asm.backend, asm.artifacts, asm.state
     schemas = _schemas(artifacts.tools, ticket.mode.value)
 
     if not_admitted is None:  # a refused ticket makes no model call and is not charged
         charge(model.name, 1, budget_path)
-    fault_seed = f"{chapter}|{ticket.ticket_id}|{repeat}"
     agent_model = wrap(model, faults, fault_seed)
     tally = _Tally(agent_model, state, plan_model=model)
     plan: str | None = None
@@ -527,7 +565,8 @@ def run_ticket(
                 if faults.summarise_limits
                 else []
             )
-            rec["applied"] = prompt + list(getattr(agent_model, "applied", []))
+            billing = [] if outage is None else list(outage.applied)
+            rec["applied"] = prompt + list(getattr(agent_model, "applied", [])) + billing
         return rec
 
     def record() -> RunRecord:
@@ -560,6 +599,8 @@ def run_ticket(
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
         """Run one call; return what the model is shown and what became of the call."""
         nonlocal stopped_by
+        if outage is not None:
+            outage.position = len(tally.tool_calls)  # the index this call is recorded at
         called = call_tool(asm, name, arguments)
         if called.refusal is not None:
             tally.refusals.append(called.refusal)

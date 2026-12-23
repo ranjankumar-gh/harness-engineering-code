@@ -1,8 +1,14 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries`.
 
     run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
+          [--start-repeat K]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
+          `without-retry` is the full harness without Chapter 8's retry of failed reads
+          (live/retry.py); every other setup through the harness has it. The faults are
+          provider_503, crash_after_turn, budget_scale, format_drift, bad_model,
+          summarise_limits and billing_503 (live/faults.py). A set is three repeats of
+          every ticket: repeats 0-2 are set 1, 3-5 set 2.
           With no --tickets it runs the twenty main tickets; a payload copy (P01, a
           ticket with one planted article) runs only when named, and its score is
           printed on its own line, never in the main set's total.
@@ -44,6 +50,10 @@
     census PATHS... [--out runs/ch06]
           Chapter 6 (live/census.py): what the records answer on their own, counted from
           them. With --out it writes census.json and census.md there. No model call.
+    retries PATHS...
+          Chapter 8 (live/retries.py): per file and set, requests to the billing
+          service's invoice read, the harness's retries and waits, and what the model did
+          with a read it was shown failing. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -227,7 +237,9 @@ def parse_variant(name: str) -> Variant:
         return FULL_INTAKE
     if name.startswith("without-"):
         return without(name.removeprefix("without-"))
-    raise CliError(f"variant {name!r}: use full, full+intake, bare or without-<control>")
+    raise CliError(
+        f"variant {name!r}: use full, full+intake, bare, without-retry or without-<control>"
+    )
 
 
 def fault_slug(faults: Faults) -> str:
@@ -449,6 +461,8 @@ def parser() -> argparse.ArgumentParser:
     ce = sub.add_parser("census")
     ce.add_argument("paths", type=Path, nargs="+")
     ce.add_argument("--out", type=Path, default=None)
+    rt = sub.add_parser("retries")
+    rt.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -602,6 +616,13 @@ def _census(a: argparse.Namespace) -> int:
     return 0
 
 
+def _retries(a: argparse.Namespace) -> int:
+    from live.retries import report
+
+    print(report(a.paths), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -614,7 +635,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
                 "plant": _plant, "probe": _probe, "roles": _roles,
-                "intake": _intake, "replay": _replay, "census": _census}
+                "intake": _intake, "replay": _replay, "census": _census,
+                "retries": _retries}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
