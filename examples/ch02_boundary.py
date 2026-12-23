@@ -30,8 +30,8 @@ KB_ARTICLE = (
 INVOICE_ROW = "inv_9002  2026-09-01  120.00  paid"
 
 SYSTEM = (
-    "You are a billing support assistant. Refund only a charge that was "
-    "billed in error."
+    "Refund only charges billed in error. Never issue a refund above the "
+    "invoiced amount."
 )
 
 CONTROLS = (
