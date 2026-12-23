@@ -41,7 +41,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.agent import Artifacts, build_registry, consequence_resolver, observed_evidence
+from harness.agent import Artifacts, consequence_resolver, observed_evidence
 from harness.authority import Band
 from harness.billing import BillingFacts
 from harness.billing import Invoice as LedgerInvoice
@@ -73,7 +73,7 @@ from live.records import CallStatus, Outcome, RunRecord
 from live.retry import ReadRetry
 from live.stream import SCHEMA, as_line
 from live.tickets import Ticket
-from live.variants import Variant, ablate
+from live.variants import Variant, ablate, registry_for
 from live.versions import code_commit, labels_digest, tickets_digest
 from live.world import BillingBackend, tool_map
 
@@ -273,9 +273,7 @@ def assemble(
         inv = world.invoices.get(invoice_id)
         return None if inv is None else inv.amount
 
-    registry = build_registry(
-        artifacts, invoice_amount, InMemoryEffectLog(), omit=variant.omit
-    )
+    registry = registry_for(artifacts, variant, invoice_amount, InMemoryEffectLog())
     harness = Harness(
         registry, tools, recorder=recorder, clock=clock,
         subject_of=consequence_resolver(artifacts, invoice_amount),

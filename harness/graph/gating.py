@@ -1,4 +1,4 @@
-"""Wiring the gate into a graph. Chapter 9, pass three."""
+"""Wiring the gate into a graph. Chapter 9."""
 
 from __future__ import annotations
 
