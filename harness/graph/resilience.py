@@ -1,4 +1,4 @@
-"""Wiring retry into a graph. Chapter 8, pass three.
+"""Wiring retry into a graph. Chapter 8.
 
 The closer corrected this docstring, which used to say "retry and the breaker". The
 breaker is not wired here and never was. `harness/resilience.py` offers three mechanisms

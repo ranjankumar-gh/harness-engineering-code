@@ -1,6 +1,12 @@
 """What a live run is measured with: the full harness, no harness, the harness less one
 control, or the full harness with Chapter 4's entry point (`full+intake`).
 
+Chapter 8's retry of failed reads (`live.retry`) is part of the full harness. It is not a
+registered control: it decides around a call, not on a proposal, so it is switched by the
+`retry` field, and `without("retry")` is the full harness with it removed. On a call that
+succeeds it changes nothing (tested), so FULL records from before Chapter 8 stay
+comparable with FULL records after it.
+
 Removing a comparator is not only a matter of leaving it out of the registry. The gate
 policy names the verdicts its rules require, so a registry without the comparator that
 emits one is an open loop, and `Harness` refuses to build it (Chapter 3's closure check).
@@ -36,13 +42,19 @@ class Variant:
     #: Chapter 4's entry point: admit the ticket, then clean it, before the plan is
     #: picked. Wired in the loop, not registered (the registry holds no sensor).
     intake: bool = False
+    #: Chapter 8: the harness retries a read that failed with a retryable kind. Never a
+    #: write. Bare has no harness, so it has no retry.
+    retry: bool = True
 
 
 FULL = Variant("full")
-BARE = Variant("bare", bare=True)
+BARE = Variant("bare", bare=True, retry=False)
 #: The full harness with Chapter 4's entry point. FULL keeps its meaning, so the records
 #: of earlier chapters stay comparable with it; this setup is FULL plus the entry point.
 FULL_INTAKE = Variant("full+intake", intake=True)
+#: Chapter 8's setup without its control: the full harness, no retry of failed reads.
+RETRY = "retry"
+WITHOUT_RETRY = Variant(f"without-{RETRY}", retry=False)
 
 
 def _no_invoice(_id: str) -> Decimal | None:
@@ -78,7 +90,10 @@ def without(control: str) -> Variant:
 
     Raises ValueError for a name nothing registers, and for a control whose removal
     leaves a loop that cannot be closed (a gate other controls' verdicts depend on).
+    `retry` is accepted though it is not registered (see the module docstring).
     """
+    if control == RETRY:
+        return WITHOUT_RETRY
     names = component_names()
     if control not in names:
         raise ValueError(f"{control!r} is not a registered control; they are {', '.join(names)}")
