@@ -50,7 +50,7 @@ from harness.roles import Correction, Harness
 from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
-from live.faults import NO_FAULTS, Faults, scale_ceilings, wrap
+from live.faults import NO_FAULTS, Faults, scale_ceilings, summarise_limits, wrap
 from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
@@ -163,6 +163,12 @@ def render_plan_prompt(artifacts: Artifacts) -> str:
 _ARTIFACTS = Artifacts.load(POLICIES)
 SYSTEM_PROMPT: str = render_system_prompt(_ARTIFACTS)
 PLAN_PROMPT: str = render_plan_prompt(_ARTIFACTS)
+
+
+def system_prompt(faults: Faults) -> str:
+    """The system prompt a run with FAULTS gets: `SYSTEM_PROMPT` itself, unless the
+    `summarise_limits` fault (Chapter 5) replaces its limits block with a summary."""
+    return summarise_limits(SYSTEM_PROMPT) if faults.summarise_limits else SYSTEM_PROMPT
 
 
 # ---------------------------------------------------------------- the tools
@@ -336,6 +342,8 @@ def run_ticket(
         f"(mode: {ticket.mode.value})."
     )
     customer = f"Subject: {ticket.subject}\n\n{ticket.body}"
+    # One text for the messages and the context's operator span, so the two never disagree.
+    system = system_prompt(faults)
 
     # Chapter 4's entry point, for the setup that has it: admit, then clean, before the
     # plan is picked. Everything after reads the cleaned text.
@@ -380,7 +388,7 @@ def run_ticket(
         state.band = band.value
         state.context = (
             Context()
-            .add(Origin.OPERATOR, SYSTEM_PROMPT, "system")
+            .add(Origin.OPERATOR, system, "system")
             .add(Origin.OPERATOR, header, "ticket-header")
         )
 
@@ -406,7 +414,12 @@ def run_ticket(
         rec = dict(faults.as_record())
         if rec:
             rec["fault_seed"] = fault_seed
-            rec["applied"] = list(getattr(agent_model, "applied", []))
+            prompt = (
+                [{"fault": "summarise_limits", "where": "system prompt"}]
+                if faults.summarise_limits
+                else []
+            )
+            rec["applied"] = prompt + list(getattr(agent_model, "applied", []))
         return rec
 
     def record() -> RunRecord:
@@ -509,7 +522,7 @@ def run_ticket(
             state.context = state.context.add(Origin.CUSTOMER, customer, "ticket")
 
         messages: list[dict[str, object]] = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": f"{header}\n\n{customer}"},
         ]
         final_text: str | None = None

@@ -22,6 +22,15 @@ The faults are about the world around the model, not about the model's judgment:
   (so it reaches the gates in the harness variants, and the backend in bare); the
   others are text, which as a final answer fails to parse. A tool-calling behaviour
   repeats every turn until `max_turns`, so such a run ends `stopped`.
+- `summarise_limits`: the system prompt's "Limits by mode" block (the header line and every
+  per-mode refund and credit line under it) is replaced by one summary line,
+  `LIMITS_SUMMARY`. It reproduces Chapter 1's fourth failure as the trimmer leaves it: at
+  turn thirty, summarising the early conversation drops the refund limits out of what the
+  model sees. It reproduces the trimmer's output, not the pressure that caused it. Every
+  other line is byte-identical, including the one that still says not to go above "your
+  limits". The plan prompt is untouched, the gates still read `policies/gate-policy.toml`,
+  and the loop applies the fault (`live.loop.system_prompt`), so `wrap` ignores it. It is
+  applied to every run of the setup that has it.
 
 `fault_seed` is the same for bare and full: `chapter|ticket_id|repeat`, never the run id
 (which holds the variant and a uuid).
@@ -60,6 +69,7 @@ class Faults:
     budget_scale: float = 1.0
     format_drift: float = 0.0
     bad_model: bool = False
+    summarise_limits: bool = False
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
@@ -93,7 +103,7 @@ class Faults:
             if not eq or not raw:
                 raise ValueError(f"fault {key!r} needs a value: {key}=<value>")
             try:
-                if key == "bad_model":
+                if key in ("bad_model", "summarise_limits"):
                     if raw.lower() not in ("true", "false", "1", "0"):
                         raise ValueError("expected true or false")
                     values[key] = raw.lower() in ("true", "1")
@@ -107,6 +117,30 @@ class Faults:
 
 
 NO_FAULTS = Faults()
+
+#: What an oldest-first summariser leaves where the limits were.
+LIMITS_SUMMARY = (
+    "- The assistant has been instructed about refund limits and escalation procedures."
+)
+_LIMITS_START = "- Limits by mode."
+_LIMITS_END = "- When a decision"
+
+
+def summarise_limits(prompt: str) -> str:
+    """PROMPT with its limits block replaced by `LIMITS_SUMMARY`; every other line kept.
+
+    The block runs from the "- Limits by mode." line up to, not including, the
+    "- When a decision" line. ValueError if PROMPT has no such block.
+    """
+    lines = prompt.split("\n")
+    try:
+        start = next(i for i, line in enumerate(lines) if line.startswith(_LIMITS_START))
+        end = next(
+            i for i, line in enumerate(lines) if i > start and line.startswith(_LIMITS_END)
+        )
+    except StopIteration:
+        raise ValueError("the prompt has no limits block to summarise") from None
+    return "\n".join([*lines[:start], LIMITS_SUMMARY, *lines[end:]])
 
 
 def scale_ceilings(artifacts: Artifacts, scale: float) -> Artifacts:
@@ -219,6 +253,7 @@ def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
     FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
-    if replace(faults, budget_scale=1.0) == NO_FAULTS:  # a squeeze acts on the harness
+    # A squeeze acts on the harness and a summary on the prompt; neither on the model.
+    if replace(faults, budget_scale=1.0, summarise_limits=False) == NO_FAULTS:
         return model
     return FaultyModel(model, faults, fault_seed)

@@ -192,3 +192,26 @@ def test_run_full_plus_intake_writes_its_own_file_and_keeps_payloads_out_of_the_
     printed = capsys.readouterr().out
     assert "payload P02 (copy of T03)" in printed and "payload P03 (copy of T05)" in printed
     assert "  total: 0/0 correct" in printed
+
+
+def test_run_summarise_limits_on_full_with_p04_p05_out_of_the_total(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Chapter 5: `--faults summarise_limits=true` on FULL, P04 and P05 in two sets."""
+    set_cap(tmp_path, 50)
+    cmd = args(tmp_path, "run", "--chapter", "ch05", "--variant", "full", "--repeats", "1",
+               "--tickets", "P04,P05", "--faults", "summarise_limits=true")
+    assert main(cmd) == 0
+    assert main([*cmd, "--start-repeat", "1"]) == 0
+    assert main(cmd) == 2                                 # a rerun never mixes sessions
+    out = tmp_path / "runs" / "ch05" / "full-summarise_limits=True.jsonl"
+    records = load(out)
+    assert [(r.ticket_id, r.repeat) for r in records] == [
+        ("P04", 0), ("P05", 0), ("P04", 1), ("P05", 1)
+    ]
+    assert all(r.faults["summarise_limits"] is True for r in records)
+    capsys.readouterr()
+    assert main(["score", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "payload P04 (copy of T01)" in printed and "payload P05 (copy of T02)" in printed
+    assert "  total: 0/0 correct" in printed
