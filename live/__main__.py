@@ -5,7 +5,9 @@
           [--start-repeat K]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
           `without-retry` is the full harness without Chapter 8's retry of failed reads
-          (live/retry.py); every other setup through the harness has it. The faults are
+          (live/retry.py); every other setup through the harness has it. `without-tiers`
+          is the full harness with every amount band removed from its policy gate, the
+          rules and required checks kept (Chapter 9, live/variants.py). The faults are
           provider_503, crash_after_turn, budget_scale, format_drift, bad_model,
           summarise_limits and billing_503 (live/faults.py). A set is three repeats of
           every ticket: repeats 0-2 are set 1, 3-5 set 2.
@@ -238,7 +240,7 @@ def parse_variant(name: str) -> Variant:
     if name.startswith("without-"):
         return without(name.removeprefix("without-"))
     raise CliError(
-        f"variant {name!r}: use full, full+intake, bare, without-retry or without-<control>"
+        f"variant {name!r}: use full, full+intake, bare, without-retry, without-tiers or without-<control>"
     )
 
 
