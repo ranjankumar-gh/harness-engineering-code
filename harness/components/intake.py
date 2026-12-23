@@ -93,9 +93,10 @@ class Intake:
 class AdmissionGate:
     """Gate. Refuses a request before anything is assembled. Never transforms.
 
-    It is a gate by the Role Test and it does not satisfy Chapter 3's `Gate` protocol,
-    because that protocol takes a `Proposal` and no proposal exists yet. Chapter 9
-    generalises. Until then this one is wired by hand and cannot be registered.
+    It is a gate by the Role Test and it does not satisfy Chapter 3's `Gate` protocol.
+    That protocol decides about a subject, and until Chapter 9 the only subject is a
+    proposal, which does not exist yet when a request arrives. Chapter 9 generalises.
+    Until then this one is wired by hand and cannot be registered.
     """
 
     policy: InputPolicy

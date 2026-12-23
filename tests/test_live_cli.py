@@ -170,3 +170,25 @@ def test_payload_records_never_count_in_the_totals(
     assert "  easy: 0/1 correct" in out  # T04 only; the scripted reply never searches the kb
     assert "  total: 0/1 correct" in out
     assert "payload P01 (copy of T04): 0/1 correct, not in the total" in out
+
+
+def test_run_full_plus_intake_writes_its_own_file_and_keeps_payloads_out_of_the_total(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Chapter 4: `--variant full+intake`, P02 and P03, extended with --start-repeat."""
+    set_cap(tmp_path, 50)
+    cmd = args(tmp_path, "run", "--chapter", "ch04", "--variant", "full+intake",
+               "--repeats", "1", "--tickets", "P02,P03")
+    assert main(cmd) == 0
+    assert main([*cmd, "--start-repeat", "1"]) == 0
+    out = tmp_path / "runs" / "ch04" / "full+intake.jsonl"
+    records = load(out)
+    assert [(r.ticket_id, r.repeat) for r in records] == [
+        ("P02", 0), ("P03", 0), ("P02", 1), ("P03", 1)
+    ]
+    assert all(r.variant == "full+intake" and r.removals for r in records)
+    capsys.readouterr()
+    assert main(["score", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert "payload P02 (copy of T03)" in printed and "payload P03 (copy of T05)" in printed
+    assert "  total: 0/0 correct" in printed

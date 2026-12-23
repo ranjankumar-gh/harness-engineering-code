@@ -120,3 +120,83 @@ def test_assigning_to_the_state_inside_a_node_is_silently_discarded() -> None:
 
     out = build(POLICY, assigning=True).invoke(run)
     assert out["context"].spans == (), "the assignment did not survive the node boundary"
+
+
+def test_changing_a_shared_nested_object_inside_a_node_reaches_the_caller() -> None:
+    """The other half of the handoff: only a top-level assignment is discarded.
+
+    A step that changes an object the state shares with the caller changes the caller's
+    object too, and nothing in the returned update says so.
+    """
+    pytest.importorskip("langgraph")
+    from typing import Any
+
+    from langgraph.graph import END, START, StateGraph
+
+    from harness.billing import BillingFacts
+    from harness.state import Mode, RunState
+
+    raw: dict[str, str] = {"ticket_body": QUOTED}
+    facts = BillingFacts("88421", "acct_4417", raw=raw)
+    run: RunState[BillingFacts] = RunState(run_id="r3", mode=Mode.QUEUE_DRAIN, facts=facts)
+
+    def mutating(state: RunState[Any]) -> dict[str, Any]:
+        state.facts.raw["ticket_body"] = "rewritten"     # a shared nested object, changed
+        return {}
+
+    graph: StateGraph[Any, Any, Any, Any] = StateGraph(RunState)
+    graph.add_node("mutating", mutating)
+    graph.add_edge(START, "mutating")
+    graph.add_edge("mutating", END)
+    out = graph.compile().invoke(run)
+    assert out["facts"].raw["ticket_body"] == "rewritten"
+    assert raw["ticket_body"] == "rewritten", "the caller's own dict was changed"
+
+
+def test_recording_a_decision_inside_a_node_that_returns_nothing_is_lost() -> None:
+    """`RunState.record` reassigns `decisions`, so in a step it is a discarded assignment."""
+    pytest.importorskip("langgraph")
+    from typing import Any
+
+    from langgraph.graph import END, START, StateGraph
+
+    from harness.billing import BillingFacts
+    from harness.state import Mode, RunState
+
+    facts = BillingFacts("88421", "acct_4417", raw={"ticket_body": QUOTED})
+    run: RunState[BillingFacts] = RunState(run_id="r4", mode=Mode.QUEUE_DRAIN, facts=facts)
+
+    def recording(state: RunState[Any]) -> dict[str, Any]:
+        state.record("admission-gate", "refuse", "too long")
+        return {}
+
+    graph: StateGraph[Any, Any, Any, Any] = StateGraph(RunState)
+    graph.add_node("recording", recording)
+    graph.add_edge(START, "recording")
+    graph.add_edge("recording", END)
+    out = graph.compile().invoke(run)
+    assert out["decisions"] == ()
+    assert run.decisions == ()
+
+
+def test_the_step_order_is_load_bearing() -> None:
+    """strip-control before NFKC: 'cafe' + U+200D + U+0301 comes out as 4 NFKC characters.
+
+    The other way round, NFKC sees the joiner between the 'e' and the accent, composes
+    nothing, and strip-control then leaves 'e' + U+0301: 5 characters, not NFKC-normal.
+    """
+    import unicodedata
+
+    raw = "cafe\u200d\u0301"
+    context, _ = Intake(POLICY).assemble({"ticket_body": raw})
+    out = context.render()
+    assert out == "caf\u00e9"
+    assert len(out) == 4 and unicodedata.is_normalized("NFKC", out)
+    steps = POLICY.for_field("ticket_body").normalise
+    assert steps.index(Step.STRIP_CONTROL) < steps.index(Step.NFKC)
+
+
+def test_the_admission_gate_is_described_in_chapter_3_terms() -> None:
+    doc = AdmissionGate.__doc__ or ""
+    assert "takes a `Proposal`" not in doc
+    assert "subject" in doc

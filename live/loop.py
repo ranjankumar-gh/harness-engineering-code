@@ -16,6 +16,12 @@ What the harness needs that a bare loop does not:
   result enter `RunState.context` as spans with their origin. Refusals the harness
   writes back to the model, and the model's own words, do not: neither is something the
   system was shown, and a refusal quoting an amount must not ground that amount.
+
+The `full+intake` setup adds Chapter 4's entry point in front of all of that: the
+admission gate on the customer's ticket, then the ticket's cleaning steps. The cleaned
+text is what the plan picker reads, what enters the context as the customer's span, and
+what the model's first message carries. A refused ticket ends the run as `not_admitted`
+before any model call, and is not charged. FULL has no entry point.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from harness.billing import Invoice as LedgerInvoice
 from harness.boundary import Context, Origin
 from harness.ceilings import Meter
 from harness.checkpoint import InMemoryEffectLog
+from harness.components.intake import NotAdmitted
 from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
 from harness.merge import MergePolicyError
@@ -44,6 +51,7 @@ from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry
 from live.budget import BUDGET, charge
 from live.faults import NO_FAULTS, Faults, scale_ceilings, wrap
+from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
 from live.tickets import Ticket
@@ -329,6 +337,20 @@ def run_ticket(
     )
     customer = f"Subject: {ticket.subject}\n\n{ticket.body}"
 
+    # Chapter 4's entry point, for the setup that has it: admit, then clean, before the
+    # plan is picked. Everything after reads the cleaned text.
+    removals: list[dict[str, Any]] | None = None
+    not_admitted: str | None = None
+    if variant.intake:
+        try:
+            customer, removed = enter(customer)
+            removals = [
+                {"field": r.field, "step": r.step.value, "characters": r.characters}
+                for r in removed
+            ]
+        except NotAdmitted as exc:
+            not_admitted = str(exc)
+
     # Assemble everything that can fail before the run is charged.
     harness: Harness[BillingFacts] | None = None
     state: RunState[BillingFacts] | None = None
@@ -362,7 +384,8 @@ def run_ticket(
             .add(Origin.OPERATOR, header, "ticket-header")
         )
 
-    charge(model.name, 1, budget_path)
+    if not_admitted is None:  # a refused ticket makes no model call and is not charged
+        charge(model.name, 1, budget_path)
     fault_seed = f"{chapter}|{ticket.ticket_id}|{repeat}"
     agent_model = wrap(model, faults, fault_seed)
     tally = _Tally(agent_model, state, plan_model=model)
@@ -409,6 +432,7 @@ def run_ticket(
             code_commit=code_commit(),
             tickets_digest=tickets_digest(),
             labels_digest=labels_digest(),
+            removals=removals,
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
@@ -538,6 +562,10 @@ def run_ticket(
             final = None if repaired.text is None else _parse(repaired.text)
 
         outcome = "resolved" if final is not None else "no_resolution"
+
+    if not_admitted is not None:
+        outcome, error = "not_admitted", not_admitted
+        return record()
 
     # The run is charged, so it ends in a record whatever happens from here on.
     try:

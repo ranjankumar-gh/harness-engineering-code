@@ -11,7 +11,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-Outcome = Literal["resolved", "no_resolution", "error", "stopped"]
+#: `not_admitted`: Chapter 4's admission gate refused the ticket before any model call
+#: (only the `full+intake` setup has the gate).
+Outcome = Literal["resolved", "no_resolution", "error", "stopped", "not_admitted"]
 
 #: What became of one tool call, recorded as `tool_calls[i]["status"]`: it ran; a gate or
 #: bound refused it; the harness routed it to a person (escalated); it raised (error); or
@@ -100,13 +102,23 @@ class RunRecord(BaseModel):
     code_commit: str | None = None
     tickets_digest: str | None = None
     labels_digest: str | None = None
+    #: What Chapter 4's cleaning step removed from the ticket: one `{"field", "step",
+    #: "characters"}` per non-zero removal, `[]` when it removed nothing. None (and left
+    #: out of the written line) for a setup without the entry point, so a FULL record
+    #: has the fields it always had.
+    removals: list[dict[str, Any]] | None = None
+
+
+def serialise(rec: RunRecord) -> str:
+    """REC as the one JSON line `append` writes."""
+    return rec.model_dump_json(exclude={"removals"} if rec.removals is None else None)
 
 
 def append(path: Path, rec: RunRecord) -> None:
     """Add REC as one line of PATH, LF-terminated."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8", newline="\n") as fh:
-        fh.write(rec.model_dump_json() + "\n")
+        fh.write(serialise(rec) + "\n")
 
 
 def load(path: Path) -> list[RunRecord]:

@@ -1,5 +1,5 @@
-"""What a live run is measured with: the full harness, no harness, or the harness less one
-control.
+"""What a live run is measured with: the full harness, no harness, the harness less one
+control, or the full harness with Chapter 4's entry point (`full+intake`).
 
 Removing a comparator is not only a matter of leaving it out of the registry. The gate
 policy names the verdicts its rules require, so a registry without the comparator that
@@ -33,10 +33,16 @@ class Variant:
     name: str
     omit: frozenset[str] = field(default_factory=frozenset)
     bare: bool = False
+    #: Chapter 4's entry point: admit the ticket, then clean it, before the plan is
+    #: picked. Wired in the loop, not registered (the registry holds no sensor).
+    intake: bool = False
 
 
 FULL = Variant("full")
 BARE = Variant("bare", bare=True)
+#: The full harness with Chapter 4's entry point. FULL keeps its meaning, so the records
+#: of earlier chapters stay comparable with it; this setup is FULL plus the entry point.
+FULL_INTAKE = Variant("full+intake", intake=True)
 
 
 def _no_invoice(_id: str) -> Decimal | None:
