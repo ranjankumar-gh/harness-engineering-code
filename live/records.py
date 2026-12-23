@@ -107,11 +107,18 @@ class RunRecord(BaseModel):
     #: out of the written line) for a setup without the entry point, so a FULL record
     #: has the fields it always had.
     removals: list[dict[str, Any]] | None = None
+    #: Chapter 6: every control signal the harness recorded during the run, one dict per
+    #: signal (`live.stream.as_line`), in the order written. `[]` for a run through the
+    #: harness that reached no control. None (and left out of the written line) for a
+    #: bare run and for every record written before the recorder was wired in.
+    signals: list[dict[str, Any]] | None = None
 
 
 def serialise(rec: RunRecord) -> str:
-    """REC as the one JSON line `append` writes."""
-    return rec.model_dump_json(exclude={"removals"} if rec.removals is None else None)
+    """REC as the one JSON line `append` writes. A field that is None for a setup or a
+    record that never had it (`removals`, `signals`) is left out of the line."""
+    skip = {name for name in ("removals", "signals") if getattr(rec, name) is None}
+    return rec.model_dump_json(exclude=skip or None)
 
 
 def append(path: Path, rec: RunRecord) -> None:

@@ -44,6 +44,19 @@ uv run --extra live python -m live plant runs/kit/bare.jsonl runs/kit/full.jsonl
 records: answers readable first time, tool calls per run, the largest prompt, and the share of each
 run's context that nobody on the team wrote. Neither calls a model.
 
+Chapter 6 adds two more that read the records and call nothing:
+
+```bash
+uv run --extra live python -m live census runs/kit runs/ch01 runs/ch02 runs/ch04 runs/ch05 runs/ch07
+uv run --extra live python -m live replay runs/kit runs/ch01 runs/ch02 runs/ch04 runs/ch05 runs/ch07
+uv run --extra live python -m live replay --refund-review-limit 250.00 runs/ch05
+```
+
+`census` counts what the records can answer on their own. `replay` re-drives each record's tool
+calls through today's harness with a recorder attached, writes the control signals the run never
+recorded, and says per record whether today's decisions agree with the recorded ones (agreement, not
+correctness). `--refund-review-limit` changes one limit in memory, never in the policy file.
+
 Each chapter's Reproduce block lists its own commands.
 
 ## Layout
