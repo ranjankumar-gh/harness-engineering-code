@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|probe`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|probe`.
 
     run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
@@ -17,6 +17,14 @@
     score --as reject runs/chNN/full.jsonl
           scores the validate-and-reject arm derived from a full-harness file (see
           live/derive.py); the derived records are never written.
+    score --as open-loop runs/kit/full.jsonl
+          re-scores the same records as if each comparator verdict a gate escalated on
+          had reached no gate (Chapter 3; live/derive.py): a counterfactual re-scoring
+          of real records, never a run. Nothing is written.
+    roles runs/kit/full.jsonl
+          the role ledger (live/roles.py): proposals, calls run, refusals by gate,
+          escalations and the verdict each cited, bound stops; then the open-loop
+          re-scoring set by set. No model call.
     plant runs/kit/bare.jsonl runs/kit/full.jsonl ...
           the plant-model axes of each file's records (live/plant.py): readable first
           time, tool calls per run, largest prompt, the untrusted share of the context,
@@ -70,7 +78,7 @@ from typing import Literal
 
 from live import budget
 from live.budget import BudgetExceeded
-from live.derive import as_reject
+from live.derive import as_open_loop, as_reject
 from live.faults import NO_FAULTS, Faults
 from live.loop import run_ticket
 from live.model import ChatModel, ModelTurn, ScriptedModel, ToolCall
@@ -406,7 +414,9 @@ def parser() -> argparse.ArgumentParser:
     pb.add_argument("--model", default=CLI + DEFAULT_MODEL)
     s = sub.add_parser("score")
     s.add_argument("file", type=Path)
-    s.add_argument("--as", dest="as_", choices=["reject"], default=None)
+    s.add_argument("--as", dest="as_", choices=["reject", "open-loop"], default=None)
+    ro = sub.add_parser("roles")
+    ro.add_argument("file", type=Path)
     pl = sub.add_parser("plant")
     pl.add_argument("files", type=Path, nargs="+")
     return ap
@@ -505,7 +515,17 @@ def _score(a: argparse.Namespace) -> int:
     if a.as_ == "reject":
         records = [as_reject(r) for r in records]
         print(f"derived: validate-and-reject from {a.file}")
+    elif a.as_ == "open-loop":
+        records = [as_open_loop(r) for r in records]
+        print(f"counterfactual re-scoring of real records: open loop, derived from {a.file}")
     print(_summarise(records))
+    return 0
+
+
+def _roles(a: argparse.Namespace) -> int:
+    from live.roles import report
+
+    print(report(a.file))
     return 0
 
 
@@ -527,7 +547,7 @@ def _probe(a: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
-                "plant": _plant, "probe": _probe}
+                "plant": _plant, "probe": _probe, "roles": _roles}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
