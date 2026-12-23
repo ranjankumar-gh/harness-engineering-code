@@ -7,19 +7,22 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from harness.authority import Band
-from harness.budget import ContextBudget, FloorBreached
-from harness.components.assembly import Candidate, ContextAssembler
+from harness.budget import ContextBudget
+from harness.components.assembly import Candidate, ContextAssembler, FloorGate
 from harness.state import RunState
 
 
 def make_assembly_node(budget: ContextBudget) -> Any:
-    """Assemble, or stop the run. Everything changed leaves through the return value."""
+    """Stop the run below the floor, or assemble. Everything changed leaves through the
+    return value. The gate runs first and refuses by raising; the assembler never does."""
+    gate = FloorGate(budget)
     assembler = ContextAssembler(budget)
 
     def assemble(state: RunState[Any]) -> dict[str, Any]:
         candidates = [
             Candidate(label, text) for label, text in state.facts.raw.items()
         ]
+        gate.admit(candidates)                                    # FloorBreached propagates
         context, evictions = assembler.assemble(candidates)
         return {
             "context": context,                                   # <- through the channel
