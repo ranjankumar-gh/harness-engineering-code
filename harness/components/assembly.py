@@ -1,7 +1,8 @@
 """Context assembly. Chapter 5.
 
-A sensor, so it cannot refuse. Except at the floor, where refusing is the only honest
-option, and where the refusal is raised rather than returned.
+Two components, deliberately not one, as at Chapter 4's entry point. `ContextAssembler` is
+a sensor: it fills, places and records, and it never refuses. `FloorGate` is a gate: it
+refuses a run below the context floor, and it never transforms.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from typing import Callable, Sequence
 
 from harness.boundary import TRUSTED_ORIGINS, Context, Origin
 from harness.budget import (
+    BudgetError,
     ContextBudget,
     FloorBreached,
     Placement,
@@ -65,7 +67,20 @@ class ContextAssembler:
         sized: dict[str, tuple[SpanBudget, str, int]] = {}
 
         for candidate in candidates:
-            spec = self.budget.for_label(candidate.label)     # undeclared: raises
+            try:
+                spec = self.budget.for_label(candidate.label)
+            except BudgetError:
+                # Undeclared text has no tier. It is recorded, never sent, and it ranks
+                # with what goes first; refusing the run is the floor gate's job.
+                evictions.append(
+                    Eviction(
+                        candidate.label,
+                        Requirement.OPTIONAL,
+                        self.count_tokens(candidate.text),
+                        "undeclared",
+                    )
+                )
+                continue
             text, lost = self._truncate(candidate.text, spec.max_tokens)
             if lost:
                 evictions.append(
@@ -73,7 +88,9 @@ class ContextAssembler:
                 )
             sized[spec.label] = (spec, text, self.count_tokens(text))
 
-        self._check_floor(sized)
+        for label in self.budget.required_labels:
+            if label not in sized:                  # recorded, even with no gate in front
+                evictions.append(Eviction(label, Requirement.REQUIRED, 0, "absent"))
 
         kept: list[tuple[SpanBudget, str]] = []
         spent = 0
@@ -130,25 +147,6 @@ class ContextAssembler:
             if s.requirement is requirement and s.label in sized
         ]
 
-    def _check_floor(self, sized: dict[str, tuple[SpanBudget, str, int]]) -> None:
-        needed = sum(
-            tokens
-            for spec, _text, tokens in sized.values()
-            if spec.requirement is Requirement.REQUIRED
-        )
-        missing = tuple(
-            label for label in self.budget.required_labels if label not in sized
-        )
-        if missing:
-            raise FloorBreached(missing, missing=True)
-        if needed > self.budget.available:
-            raise FloorBreached(
-                self.budget.required_labels,
-                missing=False,
-                needed=needed,
-                available=self.budget.available,
-            )
-
     def _place(self, kept: list[tuple[SpanBudget, str]]) -> Context:
         context = Context()
         for placement in _PLACEMENT_ORDER:
@@ -164,3 +162,54 @@ class ContextAssembler:
 
     def observe(self, run: RunContext[object]) -> Observation:
         return Observation(context=run.context, notes=())
+
+
+@dataclass
+class FloorGate:
+    """Gate. Refuses a run below the context floor, before the model is called.
+
+    It is a gate by the Role Test, and like Chapter 4's admission gate it does not satisfy
+    Chapter 3's `Gate` protocol: that protocol decides about a subject, and until Chapter 9
+    the only subject is a proposal, which does not exist yet when the window is assembled.
+    So it is wired by hand, in front of the assembler, and cannot be registered.
+    """
+
+    budget: ContextBudget
+    count_tokens: Callable[[str], int] = approximate_tokens
+    name: str = "floor-gate"
+    role: Role = Role.GATE
+    judges: str = "context"
+
+    def admit(self, candidates: Sequence[Candidate]) -> None:
+        sized: dict[str, tuple[SpanBudget, int]] = {}
+        for candidate in candidates:
+            spec = self.budget.for_label(candidate.label)      # undeclared: refused
+            sized[spec.label] = (spec, self.count_tokens(candidate.text))
+
+        missing = tuple(
+            label for label in self.budget.required_labels if label not in sized
+        )
+        if missing:                                            # absent: a lookup failed
+            raise FloorBreached(missing, missing=True)
+        required = [
+            (spec, tokens)
+            for spec, tokens in sized.values()
+            if spec.requirement is Requirement.REQUIRED
+        ]
+        for spec, tokens in required:                          # a required span is never cut
+            if tokens > spec.max_tokens:
+                raise FloorBreached(
+                    (spec.label,),
+                    missing=False,
+                    needed=tokens,
+                    available=spec.max_tokens,
+                    over_cap=True,
+                )
+        needed = sum(tokens for _spec, tokens in required)
+        if needed > self.budget.available:                     # does not fit: arithmetic
+            raise FloorBreached(
+                self.budget.required_labels,
+                missing=False,
+                needed=needed,
+                available=self.budget.available,
+            )

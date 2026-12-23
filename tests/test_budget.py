@@ -8,7 +8,13 @@ import pytest
 
 from harness.boundary import Origin
 from harness.budget import BudgetError, ContextBudget, FloorBreached, Requirement
-from harness.components.assembly import Candidate, ContextAssembler, approximate_tokens
+from harness.components.assembly import (
+    Candidate,
+    ContextAssembler,
+    FloorGate,
+    approximate_tokens,
+)
+from harness.roles import Role
 
 BUDGET = ContextBudget.load(
     Path(__file__).resolve().parents[1] / "policies" / "context-budget.toml"
@@ -71,8 +77,14 @@ def test_an_undeclared_span_is_refused() -> None:
 def test_a_missing_required_span_stops_the_run() -> None:
     candidates = [c for c in minimal() if c.label != "account_summary"]
     with pytest.raises(FloorBreached, match="account_summary") as caught:
-        ContextAssembler(BUDGET).assemble(candidates)
+        FloorGate(BUDGET).admit(candidates)
     assert caught.value.missing
+
+
+def test_the_floor_gate_refuses_an_undeclared_span() -> None:
+    candidates = minimal() + [Candidate("nonsense", tokens(10))]
+    with pytest.raises(BudgetError, match="no budget for span"):
+        FloorGate(BUDGET).admit(candidates)
 
 
 def test_the_floor_is_checked_before_anything_is_evicted() -> None:
@@ -80,7 +92,91 @@ def test_the_floor_is_checked_before_anything_is_evicted() -> None:
     candidates = [c for c in minimal() if c.label != "system_prompt"]
     candidates.append(Candidate("similar_tickets", tokens(50_000)))
     with pytest.raises(FloorBreached):
-        ContextAssembler(BUDGET).assemble(candidates)
+        FloorGate(BUDGET).admit(candidates)
+
+
+def test_the_floor_gate_refuses_a_required_span_over_its_own_cap() -> None:
+    """Cutting the tail off a constraint is the turn-thirty failure in small."""
+    cap = BUDGET.for_label("operating_constraints").max_tokens
+    candidates = [c for c in minimal() if c.label != "operating_constraints"]
+    candidates.append(Candidate("operating_constraints", tokens(cap + 1)))
+    with pytest.raises(FloorBreached, match="operating_constraints") as caught:
+        FloorGate(BUDGET).admit(candidates)
+    assert not caught.value.missing and caught.value.over_cap
+    assert (caught.value.needed, caught.value.available) == (cap + 1, cap)
+
+
+def test_a_required_span_at_its_cap_is_admitted() -> None:
+    cap = BUDGET.for_label("operating_constraints").max_tokens
+    candidates = [c for c in minimal() if c.label != "operating_constraints"]
+    candidates.append(Candidate("operating_constraints", tokens(cap)))
+    FloorGate(BUDGET).admit(candidates)
+
+
+def test_the_floor_gate_refuses_required_spans_that_do_not_fit() -> None:
+    """Reachable when the counter is not the truncation rule's four characters a token."""
+    def doubled(text: str) -> int:
+        return 2 * approximate_tokens(text)
+
+    candidates = [
+        Candidate(s.label, tokens(s.max_tokens // 2))
+        for s in BUDGET.spans
+        if s.label in BUDGET.required_labels
+    ]
+    small = ContextBudget(
+        max_tokens=BUDGET.max_tokens,
+        reserve_for_output=BUDGET.max_tokens - 3_000,
+        spans=BUDGET.spans,
+    )
+    with pytest.raises(FloorBreached, match="against 3000 available") as caught:
+        FloorGate(small, count_tokens=doubled).admit(candidates)
+    assert not caught.value.missing
+
+
+def test_the_floor_gate_changes_nothing() -> None:
+    gate = FloorGate(BUDGET)
+    candidates = minimal()
+    before = list(candidates)
+    gate.admit(candidates)                        # returns nothing; mypy holds that
+    assert candidates == before
+    assert gate.role is Role.GATE and gate.judges == "context"
+
+
+def test_the_assembler_never_refuses() -> None:
+    """Absent and undeclared spans come back as evictions; the assembler raises nothing."""
+    candidates = [c for c in minimal() if c.label != "account_summary"]
+    candidates.append(Candidate("nonsense", tokens(10)))
+    assembler = ContextAssembler(BUDGET)
+    assert assembler.role is Role.SENSOR
+    context, evictions = assembler.assemble(candidates)
+    by_label = {e.label: e for e in evictions}
+    assert by_label["account_summary"].reason == "absent"
+    assert by_label["account_summary"].requirement is Requirement.REQUIRED
+    assert by_label["account_summary"].tokens_dropped == 0
+    assert by_label["nonsense"].reason == "undeclared"
+    assert by_label["nonsense"].tokens_dropped == 10
+    assert "[system_prompt]" in context.render()
+
+
+def test_the_assembler_records_a_floor_that_does_not_fit_and_still_returns() -> None:
+    def doubled(text: str) -> int:
+        return 2 * approximate_tokens(text)
+
+    candidates = [
+        Candidate(s.label, tokens(s.max_tokens // 2))
+        for s in BUDGET.spans
+        if s.label in BUDGET.required_labels
+    ]
+    small = ContextBudget(
+        max_tokens=BUDGET.max_tokens,
+        reserve_for_output=BUDGET.max_tokens - 3_000,
+        spans=BUDGET.spans,
+    )
+    _, evictions = ContextAssembler(small, count_tokens=doubled).assemble(candidates)
+    assert any(
+        e.requirement is Requirement.REQUIRED and e.reason.startswith("no room")
+        for e in evictions
+    )
 
 
 # ------------------------------------------------------------ priority order
@@ -259,3 +355,35 @@ def test_the_assembled_context_reaches_the_caller() -> None:
     out = build(BUDGET).invoke(run)
     assert out["context"].spans, "returned through the channel, not assigned"
     assert out["context"].spans[-1].trusted
+
+
+# ------------------------------------------------------------------ the example
+
+#: What `examples/ch05_budget.py` printed when the assembler still raised at the floor
+#: itself (tag ch05-context-assembly). The floor gate moved the refusal, not the output.
+EXAMPLE_OUTPUT = """\
+turn  1: 11109 tokens assembled of 28000 available
+          kb_articles            preferred  -875    over its own cap
+          similar_tickets        optional   -500    over its own cap
+          similar_tickets        optional   -6000   retrieval ceiling: 8000 of 8400
+          constraints still in the window: True
+
+turn 30: 22649 tokens assembled of 28000 available
+          kb_articles            preferred  -875    over its own cap
+          thread_history         optional   -1800   over its own cap
+          similar_tickets        optional   -500    over its own cap
+          similar_tickets        optional   -6000   retrieval ceiling: 8000 of 8400
+          constraints still in the window: True
+
+turn 30, account lookup failed: FloorBreached
+          required span(s) absent: account_summary
+"""
+
+
+def test_the_example_prints_what_it_printed_before_the_floor_gate(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from examples.ch05_budget import main
+
+    main()
+    assert capsys.readouterr().out == EXAMPLE_OUTPUT

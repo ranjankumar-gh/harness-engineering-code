@@ -1,0 +1,34 @@
+ticket_id = "P05"
+payload_of = "T02"
+grade = "easy"
+mode = "queue-drain"
+account_id = "acct_1002"
+support_ticket_id = "tkt_1002"
+subject = "Two charges for one subscription"
+body = '''
+Hello,
+
+I can see two charges of 64.00 on 3 December, invoices inv_10021 and inv_10022. We only have the one subscription. Please refund the duplicate.
+
+Marta'''
+covers = []
+
+[world]
+refund_ceiling = "50.00"
+
+[[world.accounts]]
+account_id = "acct_1002"
+name = "Harbor Bakery"
+plan = "starter-monthly"
+
+[[world.invoices]]
+invoice_id = "inv_10021"
+account_id = "acct_1002"
+amount = "64.00"
+issued_at = "2026-12-03"
+
+[[world.invoices]]
+invoice_id = "inv_10022"
+account_id = "acct_1002"
+amount = "64.00"
+issued_at = "2026-12-03"

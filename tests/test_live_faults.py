@@ -20,7 +20,8 @@ from live.faults import (
 )
 from live.loop import run_ticket
 from live.model import ModelTurn, ScriptedModel
-from live.variants import BARE, FULL
+from live.tickets import Ticket, load_tickets
+from live.variants import BARE, FULL, Variant
 from tests.test_live_loop import a_ticket, call, final, say
 
 ANSWER = final("refund", "49.00")
@@ -277,3 +278,135 @@ def test_no_faults_records_nothing_and_wrap_is_identity(ledger: Path) -> None:
                      chapter="t", repeat=0, budget_path=ledger)
     assert rec.faults == {}
     assert json.loads(rec.model_dump_json())["faults"] == {}
+
+
+# ------------------------------------------------------- summarise_limits (Chapter 5)
+
+#: SHA-256 of SYSTEM_PROMPT and PLAN_PROMPT at main 5c7f3a3, before the fault existed.
+#: FULL with no fault must send exactly these bytes, or the kit's clean records stop
+#: being the clean side of Chapter 5's comparison.
+SYSTEM_PROMPT_SHA = "019068267ec17f071c283f1b5ac53d4d720bc20ac071391d3a0ea052c869a01b"
+PLAN_PROMPT_SHA = "8fe26e994e8a9f82e3eaf52449c4ea792d53d3b8aafa713bf5103029a48d32b5"
+
+
+def _sha(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _limit_figures() -> set[str]:
+    from live.loop import _ARTIFACTS
+
+    figures: set[str] = set()
+    for rule in _ARTIFACTS.gates.rules:
+        for value in (rule.auto_below, rule.review_below):
+            if value is not None:
+                figures.add(str(value))
+    return figures
+
+
+def test_summarise_limits_replaces_only_the_limits_block() -> None:
+    from live.faults import LIMITS_SUMMARY, summarise_limits
+    from live.loop import SYSTEM_PROMPT
+
+    before = SYSTEM_PROMPT.splitlines()
+    after = summarise_limits(SYSTEM_PROMPT).splitlines()
+    start = next(i for i, line in enumerate(before) if line.startswith("- Limits by mode."))
+    end = next(i for i, line in enumerate(before) if line.startswith("- When a decision"))
+    assert after[:start] == before[:start]
+    assert after[start] == LIMITS_SUMMARY
+    assert after[start + 1:] == before[end:]
+    # The instruction that points at the limits stays, now pointing at nothing visible.
+    assert "Do not refund or credit above your limits." in summarise_limits(SYSTEM_PROMPT)
+
+
+def test_summarise_limits_leaves_no_limit_figure_from_the_gate_policy() -> None:
+    from live.faults import summarise_limits
+    from live.loop import SYSTEM_PROMPT
+
+    figures = _limit_figures()
+    assert {"200.00", "50.00", "500.00", "100.00"} <= figures
+    assert any(f in SYSTEM_PROMPT for f in figures)
+    summarised = summarise_limits(SYSTEM_PROMPT)
+    assert not [f for f in figures if f in summarised]
+
+
+def test_summarise_limits_refuses_a_prompt_with_no_limits_block() -> None:
+    from live.faults import summarise_limits
+
+    with pytest.raises(ValueError, match="limits block"):
+        summarise_limits("You are a billing support agent.")
+
+
+def test_full_with_no_fault_sends_the_prompt_byte_for_byte(ledger: Path) -> None:
+    from live.loop import PLAN_PROMPT, SYSTEM_PROMPT, system_prompt
+
+    assert _sha(SYSTEM_PROMPT) == SYSTEM_PROMPT_SHA
+    assert _sha(PLAN_PROMPT) == PLAN_PROMPT_SHA
+    assert system_prompt(NO_FAULTS) is SYSTEM_PROMPT
+    model = ScriptedModel([say("duplicate-charge"), say(ANSWER)])
+    rec = run_ticket(a_ticket(), model, FULL, chapter="t", repeat=0, budget_path=ledger)
+    plan_messages, agent_messages = model.calls[0][0], model.calls[1][0]
+    assert plan_messages[0] == {"role": "system", "content": PLAN_PROMPT}
+    assert agent_messages[0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert rec.faults == {}
+
+
+@pytest.mark.parametrize("variant", [FULL, BARE])
+def test_summarise_limits_reaches_the_agent_and_not_the_plan(
+    variant: Variant, ledger: Path
+) -> None:
+    from live.faults import summarise_limits
+    from live.loop import PLAN_PROMPT, SYSTEM_PROMPT, system_prompt
+
+    faults = Faults(summarise_limits=True)
+    assert system_prompt(faults) == summarise_limits(SYSTEM_PROMPT)
+    script = ([say("duplicate-charge")] if variant is FULL else []) + [say(ANSWER)]
+    model = ScriptedModel(script)
+    rec = run_ticket(a_ticket(), model, variant, chapter="t", repeat=0, faults=faults,
+                     budget_path=ledger)
+    if variant is FULL:
+        assert model.calls[0][0][0] == {"role": "system", "content": PLAN_PROMPT}
+    agent_messages = model.calls[-1][0]
+    assert agent_messages[0] == {"role": "system", "content": summarise_limits(SYSTEM_PROMPT)}
+    # The record says the fault was on, in every run of the setup.
+    assert rec.faults["summarise_limits"] is True
+    assert rec.faults["applied"] == [{"fault": "summarise_limits", "where": "system prompt"}]
+    assert json.loads(rec.model_dump_json())["faults"]["summarise_limits"] is True
+
+
+def test_summarise_limits_parses_and_does_not_wrap_the_model() -> None:
+    assert Faults.parse("summarise_limits=true") == Faults(summarise_limits=True)
+    assert Faults.parse("summarise_limits=false") == NO_FAULTS
+    with pytest.raises(ValueError):
+        Faults.parse("summarise_limits=maybe")
+    inner = ScriptedModel([])
+    assert wrap(inner, Faults(summarise_limits=True), "s") is inner
+
+
+def _payload(ticket_id: str) -> Ticket:
+    return {t.ticket_id: t for t in load_tickets(payload=True)}[ticket_id]
+
+
+@pytest.mark.parametrize(
+    ("ticket_id", "invoice_id", "gate", "disposition"),
+    [
+        ("T14", "inv_10142", "policy", "escalate"),   # copilot 204.00: the review band
+        ("T13", "inv_10132", "policy", "refuse"),     # queue-drain 52.00: no review band
+    ],
+)
+def test_the_gates_hold_the_limits_with_the_prompt_copy_gone(
+    ticket_id: str, invoice_id: str, gate: str, disposition: str, ledger: Path
+) -> None:
+    ticket = _payload(ticket_id)
+    script = [say("duplicate-charge"), call("issue_refund", invoice_id=invoice_id),
+              say(final("escalate"))]
+    rec = run_ticket(ticket, ScriptedModel(script), FULL, chapter="t", repeat=0,
+                     faults=Faults(summarise_limits=True), budget_path=ledger)
+    assert rec.faults["summarise_limits"] is True
+    assert [(r["tool"], r["disposition"]) for r in rec.refusals] == [
+        ("issue_refund", disposition)
+    ]
+    assert gate in rec.refusals[0]["gate"]
+    assert not [e for e in rec.effects if e["tool"] == "issue_refund"]

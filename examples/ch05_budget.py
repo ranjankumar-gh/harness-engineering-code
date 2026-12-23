@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from harness.budget import ContextBudget, FloorBreached
-from harness.components.assembly import Candidate, ContextAssembler
+from harness.components.assembly import Candidate, ContextAssembler, FloorGate
 
 BUDGET = ContextBudget.load(
     Path(__file__).resolve().parents[1] / "policies" / "context-budget.toml"
@@ -46,12 +46,13 @@ def turn(n: int, *, account_lookup_failed: bool = False) -> list[Candidate]:
 def report(label: str, candidates: list[Candidate]) -> None:
     assembler = ContextAssembler(BUDGET)
     try:
-        context, evictions = assembler.assemble(candidates)
+        FloorGate(BUDGET).admit(candidates)       # the gate refuses; the assembler never does
     except FloorBreached as exc:
         print(f"{label}: FloorBreached")
         print(f"          {exc}")
         return
 
+    context, evictions = assembler.assemble(candidates)
     spent = sum(assembler.count_tokens(s.text) for s in context.spans)
     print(f"{label}: {spent} tokens assembled of {BUDGET.available} available")
     for e in evictions:

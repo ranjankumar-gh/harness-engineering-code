@@ -29,9 +29,15 @@ class FloorBreached(HarnessError):
         missing: bool,
         needed: int = 0,
         available: int = 0,
+        over_cap: bool = False,
     ) -> None:
         if missing:
             message = f"required span(s) absent: {', '.join(labels)}"
+        elif over_cap:
+            message = (
+                f"required span over its own cap: {', '.join(labels)} needs {needed} "
+                f"tokens against a cap of {available}"
+            )
         else:
             message = (
                 f"required spans need {needed} tokens against {available} available: "
@@ -42,6 +48,7 @@ class FloorBreached(HarnessError):
         self.missing = missing
         self.needed = needed
         self.available = available
+        self.over_cap = over_cap
 
 
 class Requirement(str, Enum):
