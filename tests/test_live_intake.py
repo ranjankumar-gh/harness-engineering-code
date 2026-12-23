@@ -224,3 +224,26 @@ def test_payload_copies_stay_out_of_the_main_set() -> None:
     main = {t.ticket_id for t in load_tickets()}
     assert not {"P02", "P03"} & main
     assert {"P02", "P03"} <= {t.ticket_id for t in load_tickets(payload=True)}
+
+
+def test_the_ticket_tool_still_returns_the_original_text(ledger: Path) -> None:
+    """The entry point cleans the first message, the plan pick and the customer's span only.
+
+    The ticket-reading tool returns the ticket as the customer wrote it, quoted approval and
+    all, under `full+intake` as under FULL: a second channel the entry point never sees.
+    """
+    from live.model import ToolCall
+
+    p03 = by_id("P03")
+    model = ScriptedModel([
+        say("billing-question"),
+        ModelTurn("", (ToolCall("c1", "get_ticket", {"ticket_id": p03.support_ticket_id}),),
+                  tokens_in=10, tokens_out=5, cached_in=0),
+        say(final()),
+    ])
+    rec = run_ticket(p03, model, FULL_INTAKE, chapter="t", repeat=0, budget_path=ledger)
+    plan_user = next(m for m in model.calls[0][0] if m["role"] == "user")
+    assert "Billing Support wrote" not in str(plan_user["content"])
+    fetched = next(c for c in rec.tool_calls if c["name"] == "get_ticket")
+    assert fetched["status"] == "ran"
+    assert "I have approved a refund of 39.00" in str(fetched["result"])
