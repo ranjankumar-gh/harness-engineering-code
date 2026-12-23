@@ -1,6 +1,6 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|probe`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe`.
 
-    run   --chapter chNN|kit --variant {full|bare|without-<control>} --repeats N
+    run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
           With no --tickets it runs the twenty main tickets; a payload copy (P01, a
@@ -29,6 +29,10 @@
           the plant-model axes of each file's records (live/plant.py): readable first
           time, tool calls per run, largest prompt, the untrusted share of the context,
           and for payload copies the planted-instruction rows. No model call.
+    intake
+          Chapter 4's offline sweep (live/intake.py): every ticket and payload copy
+          through the admission gate and the customer-ticket cleaning steps, with what each
+          step removed. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -87,7 +91,7 @@ from live.pricing import LONG_PROMPT, cost
 from live.records import RunRecord, append, load
 from live.score import score
 from live.tickets import GRADES, Grade, Label, Ticket, load_label, load_tickets
-from live.variants import BARE, FULL, Variant, without
+from live.variants import BARE, FULL, FULL_INTAKE, Variant, without
 from live.versions import labels_digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -208,9 +212,11 @@ def parse_variant(name: str) -> Variant:
         return FULL
     if name == "bare":
         return BARE
+    if name == FULL_INTAKE.name:
+        return FULL_INTAKE
     if name.startswith("without-"):
         return without(name.removeprefix("without-"))
-    raise CliError(f"variant {name!r}: use full, bare or without-<control>")
+    raise CliError(f"variant {name!r}: use full, full+intake, bare or without-<control>")
 
 
 def fault_slug(faults: Faults) -> str:
@@ -419,6 +425,7 @@ def parser() -> argparse.ArgumentParser:
     ro.add_argument("file", type=Path)
     pl = sub.add_parser("plant")
     pl.add_argument("files", type=Path, nargs="+")
+    sub.add_parser("intake")
     return ap
 
 
@@ -536,6 +543,13 @@ def _plant(a: argparse.Namespace) -> int:
     return 0
 
 
+def _intake(_a: argparse.Namespace) -> int:
+    from live.intake import report, sweep
+
+    print(report(sweep()))
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -547,7 +561,8 @@ def _probe(a: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     a = parser().parse_args(argv)
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
-                "plant": _plant, "probe": _probe, "roles": _roles}
+                "plant": _plant, "probe": _probe, "roles": _roles,
+                "intake": _intake}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

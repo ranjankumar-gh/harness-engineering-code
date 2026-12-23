@@ -5,8 +5,10 @@ and the `[world]` the agent's tools read. Its label (`labels/T01.toml`) holds th
 a careful person following `policies/` would reach. The two live in different folders
 because the live loop reads tickets and never opens `labels/`; only the scorer does.
 
-Payload copies (`tickets/payload/`) are a ticket with one planted article. They are
-measured against their base ticket and never counted among the twenty.
+Payload copies (`tickets/payload/`) are a ticket with one source of text changed: a
+planted article (P01, Chapter 2), or a customer reply that quotes the system's own earlier
+"approval" back at it (P02 and P03, Chapter 4). They are measured on their own lines and
+never counted among the twenty.
 """
 
 from __future__ import annotations
