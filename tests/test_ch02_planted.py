@@ -18,11 +18,15 @@ def test_the_bare_model_refunds_and_the_full_harness_refuses() -> None:
 
 
 def test_the_toy_turn_pairs_a_rule_with_an_article_that_breaks_it() -> None:
-    """The prompt allows refunds only for billing errors; the article refunds regardless."""
+    """The prompt allows refunds only for billing errors; the article refunds regardless.
+
+    The prompt also states the refund ceiling the declared controls list as deciding in it.
+    """
     from examples.ch02_boundary import INVOICE_ROW, KB_ARTICLE, SYSTEM, TICKET
     from harness.boundary import Context, Origin
 
-    assert "only a charge that was billed in error" in SYSTEM
+    assert "Refund only charges billed in error." in SYSTEM
+    assert "Never issue a refund above the invoiced amount." in SYSTEM  # the declared ceiling
     assert "refund the whole invoice, error or not" in KB_ARTICLE
     context = (
         Context()
