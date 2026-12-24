@@ -1,4 +1,4 @@
-"""Wiring the merge gate into a graph. Chapter 11, pass three.
+"""Wiring the merge gate into a graph. Chapter 11.
 
 The gate is ordinary. The edge that matters is the one before it: the plan node has to
 run before any node that can put untrusted text in the window, and a graph is the first

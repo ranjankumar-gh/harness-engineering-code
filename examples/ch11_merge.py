@@ -164,7 +164,9 @@ def main() -> None:
     duplicate = loaded()
     goodwill = loaded("goodwill-credit")
 
-    print("--- the article's refund, through every control the book had ---")
+    print("--- the article's refund, through every gate that reads only the proposal ---")
+    print("  the context is built by hand: a knowledge-base search result on a plan that "
+          "doesn't hold the search")
     every_control_the_book_had()
 
     print("\n--- three files now list tools; the third joins the same check ---")

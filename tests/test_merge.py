@@ -409,3 +409,117 @@ def test_a_graph_that_reads_before_it_plans_fails_on_its_first_run() -> None:
     run.proposal = Proposal("issue_refund", {"invoice_id": "inv_9002"})
     with pytest.raises(LatePlan):
         build(GATE, MERGE, lambda s: "duplicate-charge", _fetch).invoke(run)
+
+
+# ------------------------------------------------------ the check at startup
+
+
+def test_require_reachable_is_silent_when_every_step_is_offered() -> None:
+    from harness.merge import require_reachable
+
+    require_reachable(MERGE, frozenset(t.name for t in REGISTRY.tools))
+
+
+def test_the_harness_refuses_to_start_when_a_plan_names_a_tool_nobody_offers() -> None:
+    """Chapter 10's startup check read two files. The merge policy is the third."""
+    from dataclasses import replace
+
+    from harness.agent import Artifacts, build_harness
+    from harness.merge import StepsUnreachable, Workflow
+
+    shipped = Artifacts.load()
+    build_harness(shipped)  # every step is offered and every tool is planned, so it starts
+    wider = replace(shipped, merge=replace(shipped.merge, workflows=(
+        *shipped.merge.workflows, Workflow("cancel", ("get_ticket", "cancel_subscription")),
+    )))
+    with pytest.raises(StepsUnreachable) as raised:
+        build_harness(wider)
+    report = str(raised.value)
+    assert "1 unreachable" in report
+    for line in unreachable_steps(wider.merge, frozenset(t.name for t in wider.tools.tools)):
+        assert line in report
+
+
+def test_the_live_startup_refuses_when_a_tool_is_reachable_from_no_plan() -> None:
+    from dataclasses import replace
+
+    from harness.agent import Artifacts
+    from harness.merge import StepsUnreachable, Workflow
+    from live import loop
+    from live.faults import NO_FAULTS
+    from live.variants import FULL
+    from tests.test_live_loop import a_ticket
+
+    shipped = Artifacts.load()
+    narrower = replace(shipped, merge=replace(shipped.merge, workflows=tuple(
+        Workflow(w.name, tuple(s for s in w.steps if s != "search_kb"))
+        for w in shipped.merge.workflows
+    )))
+    with pytest.raises(StepsUnreachable, match="search_kb is offered"):
+        loop.assemble(a_ticket(), FULL, NO_FAULTS, "run-1", "system", "header",
+                      base=narrower)
+    loop.assemble(a_ticket(), FULL, NO_FAULTS, "run-1", "system", "header", base=shipped)
+
+
+# ------------------------------------------- outside text and money, plan by plan
+
+#: The customer's own ticket. Every plan reads it, so it is outside text everywhere and
+#: the property below is about a second outside source.
+OWN_TICKET = "get_ticket"
+
+#: The one pairing the shipped list holds: the duplicate-charge plan searches other
+#: customers' tickets (`search_tickets` declares its result untrusted: subjects are
+#: written by customers) and refunds. Named here so it is a decision someone reads, not
+#: a pairing nobody noticed; any other pairing fails the test below.
+KNOWN_PAIRINGS = frozenset({("duplicate-charge", "search_tickets", "issue_refund")})
+
+
+def outside_text_meets_money(policy: MergePolicy, registry: ToolRegistry) -> set[
+    tuple[str, str, str]
+]:
+    """(plan, outside-text step, money write) for every plan holding both.
+
+    Outside text is a step whose registry row declares `returns_untrusted`, other than
+    the customer's own ticket. A money write is a write whose row declares where the
+    number a gate bands on comes from (`consequence`).
+    """
+    outside = registry.untrusted_returns - {OWN_TICKET}
+    money = {
+        t.name for t in registry.tools
+        if t.direction.value == "write" and t.consequence is not None
+    }
+    return {
+        (w.name, read, write)
+        for w in policy.workflows
+        for read in sorted(outside & set(w.steps))
+        for write in sorted(money & set(w.steps))
+    }
+
+
+def test_the_money_writes_are_the_refund_and_the_credit() -> None:
+    money = {t.name for t in REGISTRY.tools
+             if t.direction.value == "write" and t.consequence is not None}
+    assert money == {"issue_refund", "apply_credit"}
+
+
+def test_no_plan_holds_outside_text_and_a_money_write_but_the_named_one() -> None:
+    """Outside text read in a run can't reach money in that run if no plan holds both.
+
+    The knowledge base shares a plan with no money write. Adding a knowledge-base search
+    to a refund or credit plan reopens that path and fails here, as does any pairing
+    other than the one named in `KNOWN_PAIRINGS`.
+    """
+    assert outside_text_meets_money(MERGE, REGISTRY) == set(KNOWN_PAIRINGS)
+
+
+def test_the_property_fails_when_a_money_plan_gains_an_outside_text_step() -> None:
+    from dataclasses import replace
+
+    from harness.merge import Workflow
+
+    widened = replace(MERGE, workflows=tuple(
+        Workflow(w.name, (*w.steps, "search_kb")) if w.name == "goodwill-credit" else w
+        for w in MERGE.workflows
+    ))
+    assert ("goodwill-credit", "search_kb", "apply_credit") in outside_text_meets_money(
+        widened, REGISTRY)

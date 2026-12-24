@@ -35,6 +35,10 @@ arguments), and the billing service applies a repeated key once (`live.world`). 
 sends no key. The `lost_write_response` fault sits at the service, under the retry, which
 never retries a write. Before any of it, the run refuses to start when the tool registry
 and the gate policy disagree (`harness.tools.require_agreement`).
+
+Chapter 11: it refuses to start, too, when the merge policy and the tool registry disagree
+(`harness.merge.require_reachable`): a step in a plan that no tool offers, or a tool no
+plan reaches.
 """
 
 from __future__ import annotations
@@ -58,7 +62,7 @@ from harness.checkpoint import InMemoryEffectLog
 from harness.components.intake import NotAdmitted
 from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
-from harness.merge import MergePolicyError
+from harness.merge import MergePolicyError, require_reachable
 from harness.repair import RepairLadder
 from harness.roles import Correction, Harness, Recorder
 from harness.signals import SignalLog, SignalRecorder
@@ -267,8 +271,9 @@ def assemble(
     billing fault and the retry of reads).
 
     Through a harness, the keyed writes send their idempotency key (Chapter 10), and the
-    run refuses to start (`ToolsDisagree`) when the registry and the gate policy disagree.
-    Bare sends no key and checks nothing: it has no gate policy to disagree with.
+    run refuses to start (`ToolsDisagree`) when the registry and the gate policy disagree,
+    or (`StepsUnreachable`, Chapter 11) when the merge policy and the registry do. Bare
+    sends no key and checks nothing: it has no policy to disagree with.
     """
     world = ticket.world
     backend = BillingBackend(world)
@@ -277,6 +282,7 @@ def assemble(
     )
     if not variant.bare:
         require_agreement(artifacts.tools, artifacts.gates)
+        require_reachable(artifacts.merge, frozenset(t.name for t in artifacts.tools.tools))
     tools = tool_map(backend) if variant.bare else keyed_tool_map(
         backend, artifacts.tools, run_id)
     if around is not None:
