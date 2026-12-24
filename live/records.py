@@ -38,7 +38,9 @@ class RunRecord(BaseModel):
     turns: int
     #: Each call the model made, with the result it was shown and its `status`
     #: (`CallStatus`). Calls made during a final-answer repair are not run and carry
-    #: `"during_repair": true`.
+    #: `"during_repair": true`. Chapter 12: the call a `crash_after_write` fault crashed
+    #: on ran at the service, so its status is `ran`; it carries `"crashed": true` and an
+    #: empty result, since the model was never shown one.
     tool_calls: list[dict[str, Any]]
     #: Gate decisions other than ALLOW (refuse, escalate) and bounds exceeded.
     refusals: list[dict[str, Any]]
@@ -119,13 +121,19 @@ class RunRecord(BaseModel):
     #: harness that reached no control. None (and left out of the written line) for a
     #: bare run and for every record written before the recorder was wired in.
     signals: list[dict[str, Any]] | None = None
+    #: Chapter 12: how a `full+resume` run came back after a crash (`live.resume`): the
+    #: crashed call, the turn it resumed from, the fields restored, re-derived and
+    #: discarded, the replay bound's answer, and the counts that place the resume in
+    #: `tool_calls`, `effects` and `deduplicated`. None (and left out of the written line)
+    #: for every run that did not resume, so no other record gains the field.
+    resume: dict[str, Any] | None = None
 
 
 def serialise(rec: RunRecord) -> str:
     """REC as the one JSON line `append` writes. A field that is None for a setup or a
-    record that never had it (`removals`, `signals`, `deduplicated`) is left out of the
-    line."""
-    skip = {name for name in ("removals", "signals", "deduplicated")
+    record that never had it (`removals`, `signals`, `deduplicated`, `resume`) is left
+    out of the line."""
+    skip = {name for name in ("removals", "signals", "deduplicated", "resume")
             if getattr(rec, name) is None}
     return rec.model_dump_json(exclude=skip or None)
 

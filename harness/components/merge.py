@@ -121,9 +121,9 @@ def _foreign(
     """
     drawn: list[Span] = [s for s in context.spans if value in s.text]
     if not drawn:
-        # It is in no span, so the only place it can have come from is the model. This is
-        # the upgraded direction of Chapter 4's Laundered Provenance: text with no origin
-        # arriving as though it had one.
+        # It is in no span, so the only place it can have come from is the model, and it
+        # is labelled the model's: never borrowed from the customer or a tool, which would
+        # be Chapter 4's Laundered Provenance in its upgraded direction.
         drawn = [Span(Origin.MODEL, "", "")]
 
     seen: set[tuple[Origin, str]] = set()

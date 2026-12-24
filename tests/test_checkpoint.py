@@ -561,3 +561,64 @@ def test_the_same_counter_through_the_channel_agrees_everywhere() -> None:
 def test_restore_and_replay_are_closed_sets() -> None:
     assert {r.value for r in Restore} == {"restored", "rederived", "discarded"}
     assert {r.value for r in Replay} == {"safe", "logged", "never"}
+
+
+# ------------------------------------------------ durability when a step raises
+
+
+def _raising(saver: Any, durability: str) -> tuple[int, tuple[str, ...], int]:
+    """Three steps, the third raises once: the checkpoints left, what runs next, and the
+    counter after invoking the thread again."""
+    from dataclasses import replace as dc_replace
+
+    from langgraph.graph import END, START, StateGraph
+
+    fail = [True]
+
+    def step(state: RunState[Any]) -> dict[str, Any]:
+        return {"budget": dc_replace(state.budget, tool_calls=state.budget.tool_calls + 1)}
+
+    def third(state: RunState[Any]) -> dict[str, Any]:
+        if fail[0]:
+            raise RuntimeError("billing API 503")
+        return step(state)
+
+    graph: Any = StateGraph(RunState)
+    graph.add_node("a", step)
+    graph.add_node("b", step)
+    graph.add_node("c", third)
+    graph.add_edge(START, "a")
+    graph.add_edge("a", "b")
+    graph.add_edge("b", "c")
+    graph.add_edge("c", END)
+    app = graph.compile(checkpointer=saver)
+    config: RunnableConfig = {"configurable": {"thread_id": f"raise-{durability}"}}
+    with pytest.raises(RuntimeError):
+        app.invoke(RunState[dict[str, str]](run_id="r", mode=Mode.COPILOT, facts={}),
+                   config, durability=cast(Durability, durability))
+    left = len(list(saver.list(config)))
+    pending = tuple(app.get_state(config).next)
+    fail[0] = False
+    out = app.invoke(None, config, durability=cast(Durability, durability))
+    return left, pending, out["budget"].tool_calls
+
+
+@pytest.mark.parametrize("durability, left", [("sync", 4), ("async", 4), ("exit", 1)])
+def test_what_each_durability_leaves_when_a_step_raises(durability: str, left: int) -> None:
+    """v1.0 said `exit` leaves one checkpoint and the run resumes in all three cases. True
+    for a raise inside a living process, and pinned here; a process that is killed never
+    reaches the write `exit` makes on the way out, which no test in a process can show."""
+    for saver in (_sqlite(), InMemorySaver()):
+        assert _raising(saver, durability) == (left, ("c",), 3)
+
+
+def test_the_store_number_in_the_spec_is_the_measured_one() -> None:
+    """The spec's comment says a ten-step run ending on 20,000 characters stores between
+    254,481 and 254,756 bytes; the example measures it. A tolerance of a few hundred
+    bytes, since the runs differ by that much."""
+    from examples.ch12_resume import store_bytes
+
+    total, checkpoints, writes = store_bytes()
+    assert 254_000 <= total <= 255_300
+    assert (checkpoints, writes) == (12, 31)
+    assert "254,481" in SPEC_PATH.read_text(encoding="utf-8")

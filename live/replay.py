@@ -59,7 +59,7 @@ from live.loop import _ARTIFACTS, MERGE_GATE, assemble, call_tool, system_prompt
 from live.records import RunRecord, load
 from live.stream import SCHEMA, as_line
 from live.tickets import Ticket, load_tickets
-from live.variants import BARE, FULL, FULL_INTAKE, Variant, without
+from live.variants import BARE, FULL, FULL_INTAKE, FULL_RESUME, Variant, without
 from live.versions import code_commit
 
 HEADER = "replayed through today's harness; the model is not replayed"
@@ -98,7 +98,7 @@ def load_records(paths: Iterable[Path]) -> list[tuple[str, RunRecord]]:
 
 def variant_named(name: str) -> Variant:
     """The setup a record names in `variant`."""
-    for v in (FULL, BARE, FULL_INTAKE):
+    for v in (FULL, BARE, FULL_INTAKE, FULL_RESUME):
         if v.name == name:
             return v
     if name.startswith("without-"):

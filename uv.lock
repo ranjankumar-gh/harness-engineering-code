@@ -321,6 +321,7 @@ graph = [
 ]
 live = [
     { name = "langchain-anthropic" },
+    { name = "langgraph-checkpoint" },
     { name = "pyyaml" },
 ]
 
@@ -331,6 +332,7 @@ requires-dist = [
     { name = "langchain-core", marker = "extra == 'graph'", specifier = ">=1.6,<2" },
     { name = "langgraph", marker = "extra == 'dev'", specifier = ">=1.2,<2" },
     { name = "langgraph", marker = "extra == 'graph'", specifier = ">=1.2,<2" },
+    { name = "langgraph-checkpoint", marker = "extra == 'live'", specifier = ">=4.2,<5" },
     { name = "langgraph-checkpoint-sqlite", marker = "extra == 'dev'", specifier = ">=3.1,<4" },
     { name = "langgraph-checkpoint-sqlite", marker = "extra == 'graph'", specifier = ">=3.1,<4" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11" },

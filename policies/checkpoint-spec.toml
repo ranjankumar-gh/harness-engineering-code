@@ -94,6 +94,22 @@ why = """Chapter 13. The journal the budget is folded from, and the only record 
 component spent it. Restored for the same reason as budget, and restored with it: a
 budget that comes back without its journal can no longer be checked against it."""
 
+# ------------------------------------------------------------- the window
+
+# What the live loop keeps outside RunState: the model's message list. It is not a field
+# of the state class Chapter 1 prints, so it gets its own section, and the loop refuses to
+# start when the list it holds and this section disagree (`unwindowed()`). A window entry
+# is restored or discarded; nothing re-derives a conversation.
+
+[[window]]
+name = "messages"
+restore = "restored"
+why = """What the model was shown and what it said, up to the last saved turn. Dropping it
+means the resumed model starts from the ticket again with the run's effects already at the
+service and nothing telling it so. It comes back without the turn that crashed: that turn
+was never saved, so the model is asked it again, and a write it made then is not in the
+window it is asked from."""
+
 # -------------------------------------------------------------- the nodes
 
 [[node]]
@@ -151,9 +167,12 @@ queue-drain = "sync"     # nobody is present; a crash is found hours later
 # ---------------------------------------------------------------- store
 
 [store]
-# A ten-step run ending on a 20,000-character context stored 251,692 bytes: checkpoints
-# plus pending writes, twelve times the context it finished holding. The ceiling is set
-# from that measurement, at roughly four such runs, and StoreCeiling raises rather than
-# trimming, because trimming a thread silently is how the evidence disappears.
+# A ten-step run ending on a 20,000-character context stored between 254,481 and 254,756
+# bytes over twenty runs (examples/ch12_resume.py, "what the store holds, measured";
+# SQLite, sync; langgraph 1.2.12, langgraph-checkpoint 4.2.0, measured 2026-12-24):
+# checkpoints plus pending writes, about thirteen times the context it finished holding.
+# The runs differ by under 300 bytes. The ceiling is set from that measurement, at
+# roughly four such runs, and StoreCeiling raises rather than trimming, because trimming
+# a thread silently is how the evidence disappears.
 max_bytes_per_thread = 1000000
 keep_checkpoints = 40

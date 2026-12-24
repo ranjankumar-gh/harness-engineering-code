@@ -48,6 +48,10 @@ dev = [
 live = [
     "langchain-anthropic>=1,<2",
     "pyyaml>=6",
+    # Chapter 12's `full+resume` saves each turn through LangGraph's own serializer, so a
+    # live resume meets the shape loss a graph's resume meets. The serializer only: no
+    # graph, no saver. Every other setup runs without it.
+    "langgraph-checkpoint>=4.2,<5",
 ]
 
 [tool.hatch.build.targets.wheel]

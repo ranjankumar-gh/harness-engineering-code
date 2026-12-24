@@ -19,7 +19,12 @@ from typing import Any, Callable
 from harness.authority import BandTable, Evidence
 from harness.billing import BillingFacts
 from harness.ceilings import RunBudgetConfig
-from harness.checkpoint import CheckpointSpec, EffectLog, InMemoryEffectLog
+from harness.checkpoint import (
+    CheckpointSpec,
+    EffectLog,
+    InMemoryEffectLog,
+    require_restore_line,
+)
 from harness.components.authority import BandGate, BandIntegrity
 from harness.components.ceilings import RunCeilings
 from harness.components.gating import PolicyGate
@@ -31,7 +36,7 @@ from harness.components.validation import AmountsGrounded, StructuredOutput
 from harness.gates import GatePolicy
 from harness.merge import MergePolicy, require_reachable
 from harness.roles import Harness, HarnessRegistry, Recorder
-from harness.state import Proposal, RunContext, Subject
+from harness.state import Proposal, RunContext, RunState, Subject
 from harness.tools import ToolRegistry, require_agreement
 
 POLICIES = Path(__file__).resolve().parent.parent / "policies"
@@ -137,11 +142,13 @@ def build_harness(
     refuse every call, and a rule with no tool is dead, so neither waits for a proposal.
     It refuses, too, when the merge policy and the registry do (`StepsUnreachable`, with
     `unreachable_steps`'s report as the message): a step no tool offers, or a tool no
-    plan reaches.
+    plan reaches. And it refuses (`RestoreLineUndecided`, Chapter 12) when the checkpoint
+    spec leaves a field of run state without a rule or a write without a replay price.
     """
     loaded = Artifacts.load() if artifacts is None else artifacts
     require_agreement(loaded.tools, loaded.gates)
     require_reachable(loaded.merge, frozenset(t.name for t in loaded.tools.tools))
+    require_restore_line(loaded.checkpoint, RunState, loaded.tools)
     registry = build_registry(
         loaded,
         (lambda _id: None) if invoice_amount is None else invoice_amount,
