@@ -39,6 +39,17 @@ and the gate policy disagree (`harness.tools.require_agreement`).
 Chapter 11: it refuses to start, too, when the merge policy and the tool registry disagree
 (`harness.merge.require_reachable`): a step in a plan that no tool offers, or a tool no
 plan reaches.
+
+Chapter 12: and when the checkpoint spec leaves a field of run state without a rule or a
+write without a replay price (`harness.checkpoint.require_restore_line`), or when its
+window section and what this loop holds outside run state (the model's message list)
+disagree (`unwindowed`). The `full+resume` setup saves a checkpoint after every completed
+turn and, when the process crashes (the `crash_after_write` fault, raised just after a
+write took effect), resumes from the last one in the same run and the same record
+(`live.resume`): a new harness against the same service, the state the spec restores, the
+replay bound asked about the step the run stopped on, and the crashed turn asked again.
+`max_turns` counts the agent turns of both halves. Every other setup ends a crashed run
+as an error.
 """
 
 from __future__ import annotations
@@ -58,7 +69,12 @@ from harness.billing import BillingFacts
 from harness.billing import Invoice as LedgerInvoice
 from harness.boundary import Context, Origin
 from harness.ceilings import Meter
-from harness.checkpoint import InMemoryEffectLog
+from harness.checkpoint import (
+    InMemoryEffectLog,
+    RestoreLineUndecided,
+    require_restore_line,
+    unwindowed,
+)
 from harness.components.intake import NotAdmitted
 from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
@@ -73,8 +89,10 @@ from live.faults import (
     BILLING_READ,
     NO_FAULTS,
     BillingOutage,
+    CrashAfterWrite,
     Faults,
     LostWriteResponse,
+    SimulatedCrash,
     scale_ceilings,
     summarise_limits,
     wrap,
@@ -82,6 +100,14 @@ from live.faults import (
 from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
 from live.records import CallStatus, Outcome, RunRecord
+from live.resume import (
+    WINDOW,
+    TurnCheckpointer,
+    check_bound,
+    pending_node,
+    restored_state,
+    restored_window,
+)
 from live.retry import ReadRetry
 from live.stream import SCHEMA, as_line
 from live.tickets import Ticket
@@ -261,6 +287,7 @@ def assemble(
     recorder: Recorder | None = None,
     clock: Callable[[], datetime] | None = None,
     around: Callable[[str, Callable[..., object]], Callable[..., object]] | None = None,
+    backend: BillingBackend | None = None,
 ) -> Assembly:
     """The world, the tools and the harness for one run of TICKET under VARIANT.
 
@@ -272,17 +299,27 @@ def assemble(
 
     Through a harness, the keyed writes send their idempotency key (Chapter 10), and the
     run refuses to start (`ToolsDisagree`) when the registry and the gate policy disagree,
-    or (`StepsUnreachable`, Chapter 11) when the merge policy and the registry do. Bare
-    sends no key and checks nothing: it has no policy to disagree with.
+    or (`StepsUnreachable`, Chapter 11) when the merge policy and the registry do, or
+    (`RestoreLineUndecided`, Chapter 12) when the checkpoint spec leaves a field, a write
+    or the loop's message list undecided. Bare sends no key and checks nothing: it has no
+    policy to disagree with. BACKEND, when given, is the billing service a resumed run
+    works against again (Chapter 12): the service outlives the crash.
     """
     world = ticket.world
-    backend = BillingBackend(world)
+    backend = BillingBackend(world) if backend is None else backend
     artifacts = scale_ceilings(
         ablate(_ARTIFACTS if base is None else base, variant.omit), faults.budget_scale
     )
     if not variant.bare:
         require_agreement(artifacts.tools, artifacts.gates)
         require_reachable(artifacts.merge, frozenset(t.name for t in artifacts.tools.tools))
+        require_restore_line(artifacts.checkpoint, RunState, artifacts.tools)
+        gaps = unwindowed(artifacts.checkpoint, WINDOW)
+        if gaps:
+            raise RestoreLineUndecided(
+                "the checkpoint spec's window and the live loop disagree, so the harness "
+                "will not start:\n" + "\n".join(f"  - {g}" for g in gaps)
+            )
     tools = tool_map(backend) if variant.bare else keyed_tool_map(
         backend, artifacts.tools, run_id)
     if around is not None:
@@ -340,6 +377,8 @@ def call_tool(asm: Assembly, name: str, arguments: dict[str, object]) -> Called:
             return Called(f"error: there is no tool called {name}", "error")
         try:
             return Called(_dump(fn(**arguments)), "ran")
+        except SimulatedCrash:
+            raise  # the process died; nothing in it answers the model
         except Exception as exc:
             return Called(f"error: {type(exc).__name__}: {exc}", "error")
 
@@ -372,6 +411,8 @@ def call_tool(asm: Assembly, name: str, arguments: dict[str, object]) -> Called:
                      "reason": exc.detail},
             bound=exc.bound,
         )
+    except SimulatedCrash:
+        raise  # Chapter 12: the process died after the write took effect
     except Exception as exc:
         # Not a decision: something in the harness or the tool raised. Kept apart
         # from refusals, and the model sees what the bare variant would.
@@ -552,12 +593,19 @@ def run_ticket(
                   sleep=time.sleep if sleep is None else sleep)
         if variant.retry and not variant.bare else None
     )
+    # Chapter 12: a write takes effect, and the process dies before its response returns.
+    crash = (
+        CrashAfterWrite(faults.crash_after_write, _ARTIFACTS.tools.writes)
+        if faults.crash_after_write > 0 else None
+    )
 
     def around(name: str, fn: Callable[..., object]) -> Callable[..., object]:
         if outage is not None and name == BILLING_READ:
             fn = outage.around(fn)
         if lost is not None:
             fn = lost.around(name, fn)
+        if crash is not None:
+            fn = crash.around(name, fn)
         return fn if retry is None else retry.around(name, fn)
 
     asm = assemble(ticket, variant, faults, run_id, system, header, recorder=recorder,
@@ -581,6 +629,9 @@ def run_ticket(
     #: `stopped` after that turn's calls, instead of asking the model for more. Bare has
     #: no bounds, so a `budget_scale` fault changes only the harness variants.
     stopped_by: str | None = None
+    #: Chapter 12: how the run came back after a crash; None when it never resumed.
+    resume_block: dict[str, Any] | None = None
+    checkpoints = TurnCheckpointer() if variant.resume and state is not None else None
 
     def fault_record() -> dict[str, Any]:
         rec = dict(faults.as_record())
@@ -593,8 +644,9 @@ def run_ticket(
             )
             billing = [] if outage is None else list(outage.applied)
             writes = [] if lost is None else list(lost.applied)
+            crashes = [] if crash is None else list(crash.applied)
             rec["applied"] = (prompt + list(getattr(agent_model, "applied", [])) + billing
-                              + writes)
+                              + writes + crashes)
         return rec
 
     def record() -> RunRecord:
@@ -627,6 +679,7 @@ def run_ticket(
             labels_digest=labels_digest(),
             removals=removals,
             signals=None if signals is None else [as_line(sig) for sig in signals],
+            resume=resume_block,
         )
 
     def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
@@ -636,6 +689,8 @@ def run_ticket(
             outage.position = len(tally.tool_calls)  # the index this call is recorded at
         if lost is not None:
             lost.position = len(tally.tool_calls)
+        if crash is not None:
+            crash.position = len(tally.tool_calls)
         called = call_tool(asm, name, arguments)
         if called.refusal is not None:
             tally.refusals.append(called.refusal)
@@ -644,6 +699,64 @@ def run_ticket(
         if called.bound in RUN_CEILINGS and stopped_by is None:
             stopped_by = called.bound
         return called.text, called.status
+
+    def save(turn: int, messages: list[dict[str, object]]) -> None:
+        """Chapter 12: a checkpoint after TURN (0: before the first agent turn)."""
+        if checkpoints is None or asm.state is None:
+            return
+        checkpoints.save(turn, asm.state, messages, tool_calls=len(tally.tool_calls),
+                         effects=len(backend.effects),
+                         deduplicated=len(backend.deduplicated))
+
+    def resume(tool: str, agent_turn: int,
+               initial: list[dict[str, object]]) -> list[dict[str, object]]:
+        """Chapter 12: come back from a crash on TOOL in AGENT_TURN; return the messages
+        the run continues from. Raises BoundExceeded when the replay bound refuses."""
+        nonlocal asm, resume_block
+        assert checkpoints is not None and asm.state is not None
+        dead = asm.state
+        saved, saved_state, saved_messages = checkpoints.load()
+        spec = asm.artifacts.checkpoint
+        # The process is gone; the service is not. A new harness, the same backend, the
+        # same wrappers (so the fault's counter does not crash again), the same recorder.
+        fresh = assemble(ticket, variant, faults, run_id, system, header,
+                         recorder=recorder, around=around, backend=backend)
+        assert fresh.state is not None
+        came_back = restored_state(spec, saved_state, fresh.state)
+        messages, window_restored = restored_window(spec, saved_messages, initial)
+        node = pending_node(spec, tool)
+        resume_block = {
+            "crashed": {"tool": tool, "tool_call": len(tally.tool_calls) - 1,
+                        "agent_turn": agent_turn},
+            "resumed_from_turn": saved.turn,
+            "restored": [*came_back.restored, *(["messages"] if window_restored else [])],
+            "rederived": list(came_back.rederived),
+            "discarded": [*came_back.discarded,
+                          *([] if window_restored else ["messages"])],
+            "pending": [node],
+            "replay_bound": "within",
+            "uncounted_model_calls":
+                dead.budget.model_calls - came_back.state.budget.model_calls,
+            "uncounted_tool_calls":
+                dead.budget.tool_calls - came_back.state.budget.tool_calls,
+            "untrusted_at_resume": len(came_back.state.context.untrusted_spans),
+            "messages_restored": len(messages),
+            "tool_calls_at_checkpoint": saved.tool_calls,
+            "effects_at_checkpoint": saved.effects,
+            "deduplicated_at_checkpoint": saved.deduplicated,
+            "tool_calls_before": len(tally.tool_calls),
+            "effects_before": len(backend.effects),
+            "deduplicated_before": len(backend.deduplicated),
+        }
+        try:
+            check_bound(spec, run_id, node)
+        except BoundExceeded as exc:
+            resume_block["replay_bound"] = f"refused: {exc.bound}: {exc.detail}"
+            raise
+        asm = Assembly(backend, fresh.tools, fresh.artifacts, fresh.harness,
+                       came_back.state)
+        tally.state = came_back.state
+        return messages
 
     def work() -> None:
         """Everything after the charge. Raises ProviderFailed for a model call that failed."""
@@ -668,26 +781,40 @@ def run_ticket(
                         state.plan = None
             state.context = state.context.add(Origin.CUSTOMER, customer, "ticket")
 
-        messages: list[dict[str, object]] = [
+        initial: list[dict[str, object]] = [
             {"role": "system", "content": system},
             {"role": "user", "content": f"{header}\n\n{customer}"},
         ]
+        messages = list(initial)
         final_text: str | None = None
-        for _ in range(max_turns):
+        agent_turns = 0
+        save(0, messages)
+        while agent_turns < max_turns:
             turn = tally.call(messages, schemas)
+            agent_turns += 1
             messages.append(_assistant(turn))
             if not turn.tool_calls:
                 final_text = turn.text
                 break
-            for c in turn.tool_calls:
-                result, status = dispatch(c.name, dict(c.arguments))
-                tally.tool_calls.append({
-                    "id": c.id, "name": c.name, "arguments": dict(c.arguments),
-                    "result": result, "status": status,
-                })
-                messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+            current: dict[str, Any] = {}
+            try:
+                for c in turn.tool_calls:
+                    current = {"id": c.id, "name": c.name, "arguments": dict(c.arguments)}
+                    result, status = dispatch(c.name, dict(c.arguments))
+                    tally.tool_calls.append({**current, "result": result, "status": status})
+                    messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+            except SimulatedCrash:
+                # The write reached the service, so the call ran; the model never saw
+                # what it returned.
+                tally.tool_calls.append(
+                    {**current, "result": "", "status": "ran", "crashed": True})
+                if checkpoints is None or resume_block is not None:
+                    raise
+                messages = resume(str(current["name"]), agent_turns, initial)
+                continue
             if stopped_by is not None:
                 break
+            save(agent_turns, messages)
 
         if final_text is None:
             outcome = "stopped"

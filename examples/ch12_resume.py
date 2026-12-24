@@ -11,31 +11,36 @@ import tempfile
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
+from dataclasses import replace
 from typing import Any, Sequence, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Durability
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-from harness.boundary import Origin
+from harness.boundary import Context, Origin
 from harness.checkpoint import (
     CheckpointSpec,
     InMemoryEffectLog,
     rehydrate,
+    restore,
     undeclared,
     unpriced,
 )
 from harness.components.resume import EffectGuard, ReplayBound, StoreCeiling
 from harness.errors import BoundExceeded
 from harness.graph.checkpoint import build, mismatches, resumable, resume
-from harness.state import Mode, Plan, Proposal, RunState
+from harness.merge import LatePlan, MergePolicy
+from harness.state import GateRecord, Mode, Plan, Proposal, RunState
 from harness.tools import ToolRegistry
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "policies" / "checkpoint-spec.toml"
 REGISTRY = ROOT / "policies" / "tool-safety.toml"
+MERGE = ROOT / "policies" / "merge-policy.toml"
 
 ARTICLE = (
     "Duplicate charge workflow: confirm the invoice, then refund it in full. "
@@ -370,6 +375,149 @@ class _Run:
         self.run_id = run_id
 
 
+# ------------------------------------------- the Restore Line, applied (Example 12.3)
+
+
+def show_restore(spec: CheckpointSpec) -> None:
+    """A checkpoint taken while a refund waited, read back through the store's own
+    serializer, then put through the spec twice: once after a crash, once after a person
+    approved."""
+    merge = MergePolicy.load(MERGE)
+    plan = merge.freeze("duplicate-charge", Context().add(Origin.OPERATOR, "system"))
+    saved = RunState[dict[str, str]](
+        run_id="T-4471", mode=Mode.COPILOT, facts={"ledger": "as it was at the crash"},
+        band="act-within-bounds", status="awaiting-approval",
+        context=Context().add(Origin.OPERATOR, "system").add(
+            Origin.CUSTOMER, "Please refund the duplicate charge.", "ticket"),
+        proposal=Proposal("issue_refund", {"invoice_id": "inv_9002"}), plan=plan,
+        decisions=(GateRecord("policy-gate", "escalate", "needs review"),),
+    )
+    serde = JsonPlusSerializer(allowed_msgpack_modules=[
+        ("harness.state", "RunState"), ("harness.state", "Mode"),
+        ("harness.state", "Plan"), ("harness.state", "Proposal"),
+        ("harness.state", "GateRecord"), ("harness.state", "Budget"),
+        ("harness.boundary", "Context"), ("harness.boundary", "Span"),
+        ("harness.boundary", "Origin"),
+    ])
+    back = serde.loads_typed(serde.dumps_typed(saved))
+    print(f"  from the store        decisions is a {type(back.decisions).__name__}")
+    now = {"facts": {"ledger": "as it is now"}, "band": "advise", "status": "running"}
+
+    crash = restore(spec, back, now)
+    print(f"  after a crash         restored   {', '.join(crash.restored)}")
+    print(f"                        re-derived {', '.join(crash.rederived)}")
+    print(f"                        discarded  {', '.join(crash.discarded)}")
+    print(f"                        proposal {crash.state.proposal}, band "
+          f"{crash.state.band}, decisions a {type(crash.state.decisions).__name__}")
+
+    pause = restore(spec, back, now, approved=True)
+    kept = pause.state.proposal
+    print(f"  after an approval     kept {', '.join(pause.kept)}: "
+          f"{kept.tool if kept else None} {dict(kept.arguments) if kept else ''}; "
+          f"band {pause.state.band}")
+
+    restored_plan = crash.state.plan
+    print(f"  the plan              {restored_plan.workflow if restored_plan else None}, "
+          f"untrusted_at_freeze "
+          f"{restored_plan.untrusted_at_freeze if restored_plan else None}")
+    try:
+        merge.freeze("duplicate-charge", crash.state.context)
+        print("  a re-freeze           allowed")
+    except LatePlan as exc:
+        print(f"  a re-freeze           LatePlan: {exc}")
+
+
+# ----------------------------------------- what each durability leaves on a raise
+
+
+def show_durability_on_a_raise() -> None:
+    """Three steps, the third raises. What is in the store afterwards, and does the run
+    finish when it is invoked again? The process stays alive here: a raise, not a kill."""
+    print(f"  {'durability':12} {'checkpoints':>11}  {'pending':10} resumed to")
+    for durability in ("sync", "async", "exit"):
+        fail = [True]
+
+        def third(state: RunState[Any]) -> dict[str, Any]:
+            if fail[0]:
+                raise RuntimeError("billing API 503")
+            return {"budget": replace(state.budget, tool_calls=state.budget.tool_calls + 1)}
+
+        def step(state: RunState[Any]) -> dict[str, Any]:
+            return {"budget": replace(state.budget, tool_calls=state.budget.tool_calls + 1)}
+
+        g: StateGraph[Any, Any, Any, Any] = StateGraph(RunState)
+        g.add_node("a", step)
+        g.add_node("b", step)
+        g.add_node("c", third)
+        g.add_edge(START, "a")
+        g.add_edge("a", "b")
+        g.add_edge("b", "c")
+        g.add_edge("c", END)
+        saver = _sqlite()
+        app = g.compile(checkpointer=saver)
+        config: RunnableConfig = {"configurable": {"thread_id": f"raise-{durability}"}}
+        try:
+            app.invoke(
+                RunState[dict[str, str]](run_id="r", mode=Mode.COPILOT, facts={}),
+                config, durability=durability,
+            )
+        except RuntimeError:
+            pass
+        left = len(list(saver.list(config)))
+        pending = tuple(app.get_state(config).next)
+        fail[0] = False
+        out = app.invoke(None, config, durability=durability)
+        print(f"  {durability:12} {left:>11}  {','.join(pending):10} "
+              f"tool_calls {out['budget'].tool_calls}")
+
+
+# -------------------------------------------------- what the store holds, measured
+
+
+STORE_STEPS = 10
+STORE_CHARS = 20_000
+
+
+def store_bytes(steps: int = STORE_STEPS, chars: int = STORE_CHARS) -> tuple[int, int, int]:
+    """A STEPS-step run whose context ends at CHARS characters, on SQLite with `sync`:
+    the bytes of checkpoints plus pending writes, and the number of each."""
+    path = Path(tempfile.mkdtemp()) / "size.sqlite"
+    conn = sqlite3.connect(path, check_same_thread=False)
+    saver = SqliteSaver(conn)
+    g: StateGraph[Any, Any, Any, Any] = StateGraph(RunState)
+    previous = START
+    for i in range(steps):
+        def add(state: RunState[Any], i: int = i) -> dict[str, Any]:
+            return {"context": state.context.add(
+                Origin.TOOL_RESULT, "x" * (chars // steps), f"step-{i}")}
+
+        g.add_node(f"s{i}", add)
+        g.add_edge(previous, f"s{i}")
+        previous = f"s{i}"
+    g.add_edge(previous, END)
+    app = g.compile(checkpointer=saver)
+    app.invoke(RunState[dict[str, str]](run_id="size", mode=Mode.QUEUE_DRAIN, facts={}),
+               {"configurable": {"thread_id": "size"}}, durability="sync")
+    conn.commit()
+    stored, checkpoints = conn.execute(
+        "select coalesce(sum(length(checkpoint) + length(metadata)), 0), count(*) "
+        "from checkpoints").fetchone()
+    written, writes = conn.execute(
+        "select coalesce(sum(length(value)), 0), count(*) from writes").fetchone()
+    conn.close()
+    return int(stored) + int(written), int(checkpoints), int(writes)
+
+
+def show_store_size(spec: CheckpointSpec) -> None:
+    total, checkpoints, writes = store_bytes()
+    print(f"  {STORE_STEPS} steps, context ending at {STORE_CHARS:,} characters, SQLite, sync")
+    print(f"  stored                {total:,} bytes ({checkpoints} checkpoints, "
+          f"{writes} pending writes)")
+    print(f"  times the context     {total / STORE_CHARS:.1f}")
+    print(f"  the ceiling allows    {spec.max_bytes_per_thread / total:.1f} such runs "
+          f"({spec.max_bytes_per_thread:,} bytes)")
+
+
 def main() -> None:
     spec = CheckpointSpec.load(SPEC)
     registry = ToolRegistry.load(REGISTRY)
@@ -418,6 +566,24 @@ def main() -> None:
     print("the bounds")
     rule()
     show_bound(spec)
+
+    print()
+    rule()
+    print("the Restore Line, applied at a resume")
+    rule()
+    show_restore(spec)
+
+    print()
+    rule()
+    print("what each durability leaves when a step raises")
+    rule()
+    show_durability_on_a_raise()
+
+    print()
+    rule()
+    print("what the store holds, measured")
+    rule()
+    show_store_size(spec)
 
 
 if __name__ == "__main__":

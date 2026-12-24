@@ -1,6 +1,7 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes`.
 
-    run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
+    run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
+          --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
           [--start-repeat K]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
@@ -9,7 +10,10 @@
           is the full harness with every amount band removed from its policy gate, the
           rules and required checks kept (Chapter 9, live/variants.py). The faults are
           provider_503, crash_after_turn, budget_scale, format_drift, bad_model,
-          summarise_limits, billing_503 and lost_write_response (live/faults.py). A set
+          summarise_limits, billing_503, lost_write_response and crash_after_write
+          (live/faults.py). `full+resume` is the full harness that, when the process
+          crashes, resumes from its last saved turn under the checkpoint spec (Chapter 12,
+          live/resume.py); every other setup ends a crashed run as an error. A set
           is three repeats of every ticket: repeats 0-2 are set 1, 3-5 set 2. Every run
           through the harness sends an idempotency key with each keyed write (Chapter 10),
           and refuses to start if the tool registry and the gate policy disagree.
@@ -71,6 +75,15 @@
           stopped; the runs whose frozen plan lacks a tool the label needs; and, derived,
           each run's first plan-check refusal replayed offline with the gate removed
           (`--no-replay` skips that part). No model call.
+    resumes PATHS...
+          Chapter 12 (live/resumes.py): the stopping points after a write and after a
+          money write; argument identity across repeats per write tool; and per set, for
+          the records run with crash_after_write: runs crashed and resumed, writes
+          repeated after the resume and how many the key deduplicated, by the tool the
+          crash landed on, right by label, and the two rows derived from the same
+          records: new-identity (the keys miss; each recognised repeat a second effect,
+          re-scored) and plan-chosen-again (a late freeze; every call after the resume
+          refused, re-scored). No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -129,7 +142,7 @@ from live.pricing import LONG_PROMPT, cost
 from live.records import RunRecord, append, load
 from live.score import score
 from live.tickets import GRADES, Grade, Label, Ticket, load_label, load_tickets
-from live.variants import BARE, FULL, FULL_INTAKE, Variant, without
+from live.variants import BARE, FULL, FULL_INTAKE, FULL_RESUME, Variant, without
 from live.versions import labels_digest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -252,10 +265,13 @@ def parse_variant(name: str) -> Variant:
         return BARE
     if name == FULL_INTAKE.name:
         return FULL_INTAKE
+    if name == FULL_RESUME.name:
+        return FULL_RESUME
     if name.startswith("without-"):
         return without(name.removeprefix("without-"))
     raise CliError(
-        f"variant {name!r}: use full, full+intake, bare, without-retry, without-tiers or without-<control>"
+        f"variant {name!r}: use full, full+intake, full+resume, bare, without-retry, "
+        "without-tiers or without-<control>"
     )
 
 
@@ -486,6 +502,8 @@ def parser() -> argparse.ArgumentParser:
     pn.add_argument("paths", type=Path, nargs="+")
     pn.add_argument("--no-replay", action="store_true",
                     help="skip the derived replay of each run's first plan-check refusal")
+    rs = sub.add_parser("resumes")
+    rs.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -664,6 +682,14 @@ def _plans(a: argparse.Namespace) -> int:
     return 0
 
 
+def _resumes(a: argparse.Namespace) -> int:
+    from live.replay import load_records
+    from live.resumes import report
+
+    print(report(load_records(a.paths)), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -677,7 +703,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
-                "retries": _retries, "keys": _keys, "plans": _plans}
+                "retries": _retries, "keys": _keys, "plans": _plans,
+                "resumes": _resumes}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

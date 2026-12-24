@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import tomllib
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import MISSING, dataclass, fields, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
+    Generic,
     Iterable,
     Mapping,
     Protocol,
     Sequence,
+    TypeVar,
     get_origin,
     get_type_hints,
 )
@@ -32,6 +34,10 @@ from harness.tools import Direction, ToolRegistry
 
 class CheckpointSpecError(HarnessError):
     """The checkpoint spec is not usable."""
+
+
+class RestoreLineUndecided(CheckpointSpecError):
+    """The spec leaves a field of run state or a write undecided. Raised at startup."""
 
 
 DURABILITY = ("sync", "async", "exit")
@@ -81,10 +87,19 @@ class CheckpointSpec:
     durability: Mapping[str, str]        # per run mode
     max_bytes_per_thread: int
     keep_checkpoints: int
+    #: What the live loop keeps outside run state and a resume has to decide about: the
+    #: model's message list. Its own section, so Chapter 1's state class stays as printed.
+    window: tuple[FieldRule, ...] = ()
 
     def rule_for(self, field: str) -> FieldRule | None:
         for r in self.rules:
             if r.field == field:
+                return r
+        return None
+
+    def window_rule(self, name: str) -> FieldRule | None:
+        for r in self.window:
+            if r.field == name:
                 return r
         return None
 
@@ -117,6 +132,7 @@ class CheckpointSpec:
         try:
             rules = tuple(_field_rule(r, path) for r in _tables(raw.get("field", ())))
             nodes = tuple(_node_rule(n, path) for n in _tables(raw.get("node", ())))
+            window = tuple(_field_rule(w, path) for w in _tables(raw.get("window", ())))
             store = raw["store"]
             spec = cls(
                 rules=rules,
@@ -124,6 +140,7 @@ class CheckpointSpec:
                 durability={str(k): str(v) for k, v in raw["durability"].items()},
                 max_bytes_per_thread=int(store["max_bytes_per_thread"]),
                 keep_checkpoints=int(store["keep_checkpoints"]),
+                window=window,
             )
         except KeyError as exc:
             raise CheckpointSpecError(f"{path}: missing {exc}") from exc
@@ -140,6 +157,15 @@ class CheckpointSpec:
         seen = [n.node for n in spec.nodes]
         if len(seen) != len(set(seen)):
             raise CheckpointSpecError(f"{path}: two rules for the same node")
+        held = [w.field for w in spec.window]
+        if len(held) != len(set(held)):
+            raise CheckpointSpecError(f"{path}: two window rules for the same name")
+        for w in spec.window:
+            if w.restore is Restore.REDERIVED:
+                raise CheckpointSpecError(
+                    f"{path}: window {w.field} is re-derived; nothing re-derives a "
+                    f"conversation, so a window entry is restored or discarded"
+                )
         return spec
 
 
@@ -210,6 +236,40 @@ def unpriced(spec: CheckpointSpec, registry: ToolRegistry) -> tuple[str, ...]:
     return tuple(found)
 
 
+def unwindowed(spec: CheckpointSpec, held: Iterable[str]) -> tuple[str, ...]:
+    """Where the spec and the loop stop agreeing about what the loop holds outside run
+    state. The live loop keeps the model's message list; a resume restores it or drops it,
+    and the spec has to say which before the first run starts."""
+    kept = set(held)
+    ruled = {w.field for w in spec.window}
+    found: list[str] = []
+    for name in sorted(kept - ruled):
+        found.append(f"the loop holds {name} and the spec's window does not rule on it")
+    for name in sorted(ruled - kept):
+        found.append(f"the spec's window rules on {name}, which the loop does not hold")
+    return tuple(found)
+
+
+def require_restore_line(
+    spec: CheckpointSpec, state: type, registry: ToolRegistry
+) -> None:
+    """Refuse to start when `undeclared` or `unpriced` finds anything; the report is the
+    error.
+
+    Chapter 10's `require_agreement` and Chapter 11's `require_reachable` refuse at
+    startup when two files that list tools disagree. This is their neighbour for the
+    fourth file: a field nobody decided about, or a write whose second execution nobody
+    priced, is found here rather than after the first crash.
+    """
+    found = (*undeclared(spec, state), *unpriced(spec, registry))
+    if found:
+        lines = "\n".join(f"  - {line}" for line in found)
+        raise RestoreLineUndecided(
+            f"the checkpoint spec leaves {len(found)} thing(s) undecided, so the harness "
+            f"will not start:\n{lines}"
+        )
+
+
 # --------------------------------------------------- putting the shape back
 
 
@@ -262,6 +322,100 @@ def rehydrate(value: Any) -> Any:
             return value
         return fixed
     return value
+
+
+#: Discarded by the spec, and kept by a resume after a person approved: the proposal they
+#: approved is the one that runs (Chapter 9), and nothing else crosses a pause unread.
+KEPT_ACROSS_APPROVAL = frozenset({"proposal"})
+
+S = TypeVar("S")
+
+
+@dataclass(frozen=True)
+class Restored(Generic[S]):
+    """The state a resume runs on, and which side of the Restore Line each field took."""
+
+    state: S
+    restored: tuple[str, ...]
+    rederived: tuple[str, ...]
+    discarded: tuple[str, ...]
+    #: Discarded by the spec and kept because a person approved (`KEPT_ACROSS_APPROVAL`).
+    kept: tuple[str, ...] = ()
+
+
+def restore(
+    spec: CheckpointSpec,
+    saved: S,
+    read_again: Mapping[str, object],
+    *,
+    approved: bool = False,
+) -> Restored[S]:
+    """The Restore Line, applied: what a resume runs on.
+
+    SAVED is the state the checkpoint holds (rehydrated here, so a round-trip's lists come
+    back as the tuples the code declares). A restored field comes back as saved. A
+    re-derived field comes from READ_AGAIN, which the caller has just read from the world,
+    and every re-derived field must be there. A discarded field goes back to its default.
+
+    A recovery resume (from a stop nobody chose) drops the proposal: it was made against
+    facts that have since been read again. A resume after a person APPROVED a proposal
+    keeps it, and still reads the facts and the band again, so what runs is exactly what
+    was approved, judged against the world as it is now.
+
+    SAVED is not changed. CheckpointSpecError when the spec does not cover SAVED's type
+    (`undeclared`), when READ_AGAIN lacks a re-derived field or carries one that is not
+    re-derived, and when a discarded field has no default to go back to.
+    """
+    gaps = undeclared(spec, type(saved))
+    if gaps:
+        raise CheckpointSpecError("; ".join(gaps))
+    state: Any = rehydrate(saved)
+    rederived = set(spec.rederived)
+    missing = sorted(rederived - set(read_again))
+    if missing:
+        raise CheckpointSpecError(
+            f"{', '.join(missing)} must be read again at resume and nothing was read"
+        )
+    extra = sorted(set(read_again) - rederived)
+    if extra:
+        raise CheckpointSpecError(
+            f"{', '.join(extra)} is not re-derived by the spec, so a fresh value for it "
+            f"would overrule the checkpoint"
+        )
+
+    defaults = {f.name: f for f in fields(state)}
+    changes: dict[str, Any] = {}
+    restored: list[str] = []
+    derived: list[str] = []
+    discarded: list[str] = []
+    kept: list[str] = []
+    for rule in spec.rules:
+        name = rule.field
+        if rule.restore is Restore.RESTORED:
+            restored.append(name)
+        elif rule.restore is Restore.REDERIVED:
+            changes[name] = read_again[name]
+            derived.append(name)
+        elif approved and name in KEPT_ACROSS_APPROVAL:
+            kept.append(name)
+        else:
+            f = defaults[name]
+            if f.default is not MISSING:
+                changes[name] = f.default
+            elif f.default_factory is not MISSING:
+                changes[name] = f.default_factory()
+            else:
+                raise CheckpointSpecError(
+                    f"{name} is discarded at resume and has no default to go back to"
+                )
+            discarded.append(name)
+    return Restored(
+        state=replace(state, **changes),
+        restored=tuple(restored),
+        rederived=tuple(derived),
+        discarded=tuple(discarded),
+        kept=tuple(kept),
+    )
 
 
 _HINTS: dict[type, dict[str, Any]] = {}

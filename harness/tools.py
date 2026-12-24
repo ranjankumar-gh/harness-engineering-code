@@ -196,6 +196,12 @@ class ToolRegistry:
         return frozenset(t.name for t in self.tools if t.idempotency_key)
 
     @property
+    def writes(self) -> frozenset[str]:
+        """The tools whose row declares direction write: everything that changes the world,
+        keyed or not. Chapter 12's crash counts these."""
+        return frozenset(t.name for t in self.tools if t.direction is Direction.WRITE)
+
+    @property
     def untrusted_returns(self) -> frozenset[str]:
         """Tools whose output is written by somebody outside the trust boundary."""
         return frozenset(t.name for t in self.tools if t.returns_untrusted)

@@ -4,7 +4,8 @@ The faults are about the world around the model, not about the model's judgment.
 reaches one dependency: `provider_503`, `format_drift`, `crash_after_turn` and `bad_model`
 reach the model provider (at agent turns); `billing_503` reaches the billing service (at
 its invoice read); `lost_write_response` reaches the billing service (at its keyed
-writes); `budget_scale` reaches the harness's run ceilings; `summarise_limits` reaches
+writes); `crash_after_write` reaches the process (just after a billing write took
+effect); `budget_scale` reaches the harness's run ceilings; `summarise_limits` reaches
 the system prompt.
 
 - `format_drift`: the share of FINAL answers (a turn with no tool calls) rewritten to
@@ -38,6 +39,18 @@ the system prompt.
 - `crash_after_turn`: `SimulatedCrash` is raised on the agent-turn call that follows agent
   turn N, so turn N's tool calls have run and their effects stay in the record. A crash
   scheduled after the final-answer turn never fires, in any variant.
+- `crash_after_write`: the Nth request a run sends to any billing write (every tool whose
+  row in `policies/tool-safety.toml` declares direction write, keyed or not: the reply,
+  the credit, the refund, the close, the model's hand-off) takes effect at the service,
+  and then the process dies before the response returns: `SimulatedCrash`, which nothing
+  in the harness catches. Requests are counted at the service, after every gate has
+  allowed them, like `lost_write_response`; a hand-off a gate routes to a person is not a
+  request to the tool and is not counted. One crash per run: only the Nth request
+  crashes, and the requests after it pass. Applied by the loop around the tool
+  (`CrashAfterWrite.around`), in every setup, bare included; `wrap` ignores it. Recorded
+  in `faults.applied` with its tool, its request number and the position of the model's
+  tool call it served. Bare and FULL end the run as an error; only `full+resume`
+  resumes it (Chapter 12, `live.resume`).
 - `budget_scale`: multiplies the run ceilings of `policies/run-budget.toml`. The loop
   applies it when it assembles the harness (`scale_ceilings`); `wrap` ignores it.
 - `bad_model`: a hostile double from `harness.adversary` stands in for the model, with one
@@ -96,7 +109,8 @@ class ResponseLost(TimeoutError):
 
 
 class SimulatedCrash(RuntimeError):
-    """The process died between agent turns (injected)."""
+    """The process died (injected): between agent turns (`crash_after_turn`), or just after
+    a write took effect and before its response came back (`crash_after_write`)."""
 
 
 @dataclass(frozen=True)
@@ -109,6 +123,7 @@ class Faults:
     summarise_limits: bool = False
     billing_503: int = 0
     lost_write_response: int = 0
+    crash_after_write: int = 0
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
@@ -117,6 +132,8 @@ class Faults:
             raise ValueError("billing_503 must be 0 or more")
         if self.lost_write_response < 0:
             raise ValueError("lost_write_response must be 0 or more")
+        if self.crash_after_write < 0:
+            raise ValueError("crash_after_write must be 0 or more")
         if self.crash_after_turn is not None and self.crash_after_turn < 0:
             raise ValueError("crash_after_turn must be 0 or more")
         if self.budget_scale <= 0:
@@ -151,7 +168,7 @@ class Faults:
                         raise ValueError("expected true or false")
                     values[key] = raw.lower() in ("true", "1")
                 elif key in ("provider_503", "crash_after_turn", "billing_503",
-                             "lost_write_response"):
+                             "lost_write_response", "crash_after_write"):
                     values[key] = int(raw)
                 else:
                     values[key] = float(raw)
@@ -297,10 +314,10 @@ def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
     FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
-    # A squeeze acts on the harness, a summary on the prompt, and a billing outage or a
-    # lost write response on a tool; none of them on the model.
+    # A squeeze acts on the harness, a summary on the prompt, and a billing outage, a
+    # lost write response or a crash after a write on a tool; none of them on the model.
     if replace(faults, budget_scale=1.0, summarise_limits=False, billing_503=0,
-               lost_write_response=0) == NO_FAULTS:
+               lost_write_response=0, crash_after_write=0) == NO_FAULTS:
         return model
     return FaultyModel(model, faults, fault_seed)
 
@@ -374,6 +391,47 @@ class LostWriteResponse:
                     f"timed out waiting for the billing service's response to {name} "
                     f"(injected, request {self.requests}); it may or may not have been "
                     f"processed"
+                )
+            return response
+
+        return call
+
+
+class CrashAfterWrite:
+    """The Nth request a run sends to a billing write takes effect, then the process dies.
+
+    One per run, and one crash per run: only request N crashes. WRITES names the tools
+    whose registry row declares direction write; `around` wraps only those, so a read
+    passes through uncounted. The counter lives here, not in the harness, so a resume
+    that rebuilds the harness around the same object does not crash a second time.
+    `position` is the index in the run's `tool_calls` of the model's call being served,
+    set by the loop before each dispatch. `applied` lists the injection for the record.
+    """
+
+    def __init__(self, at: int, writes: frozenset[str]) -> None:
+        if at < 1:
+            raise ValueError("crash_after_write counts from 1")
+        self.at = at
+        self.writes = writes
+        self.requests = 0
+        self.position: int | None = None
+        self.applied: list[dict[str, object]] = []
+
+    def around(self, name: str, tool: Callable[..., object]) -> Callable[..., object]:
+        if name not in self.writes:
+            return tool
+
+        def call(**arguments: object) -> object:
+            self.requests += 1
+            response = tool(**arguments)  # the service applies it
+            if self.requests == self.at:
+                self.applied.append({
+                    "fault": "crash_after_write", "tool": name,
+                    "request": self.requests, "tool_call": self.position,
+                })
+                raise SimulatedCrash(
+                    f"simulated crash after {name} took effect (injected, write request "
+                    f"{self.requests}); its response never came back"
                 )
             return response
 

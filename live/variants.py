@@ -1,5 +1,10 @@
 """What a live run is measured with: the full harness, no harness, the harness less one
-control, or the full harness with Chapter 4's entry point (`full+intake`).
+control, the full harness with Chapter 4's entry point (`full+intake`), or the full
+harness that resumes after a crash (`full+resume`, Chapter 12).
+
+Chapter 12's resume is not a registered control either: it is what the loop does when the
+process dies, so it is switched by the `resume` field. On a run that never crashes,
+`full+resume` and FULL do the same thing (tested); it only saves a checkpoint per turn.
 
 Chapter 8's retry of failed reads (`live.retry`) is part of the full harness. It is not a
 registered control: it decides around a call, not on a proposal, so it is switched by the
@@ -62,6 +67,10 @@ class Variant:
     #: Chapter 9: the policy gate applies its amount bands. Off, the policy gate's rules
     #: keep their required checks and lose their bands (`untier`); nothing else changes.
     tiers: bool = True
+    #: Chapter 12: the loop saves a checkpoint after every completed turn and, when the
+    #: process crashes, resumes from the last one under the checkpoint spec
+    #: (`live.resume`). Off, a crash ends the run as an error, as it always has.
+    resume: bool = False
 
 
 FULL = Variant("full")
@@ -76,6 +85,9 @@ WITHOUT_RETRY = Variant(f"without-{RETRY}", retry=False)
 TIERS = "tiers"
 POLICY_GATE = PolicyGate.name
 WITHOUT_TIERS = Variant(f"without-{TIERS}", tiers=False)
+#: Chapter 12's setup: the full harness, resumed after a crash from its last saved turn.
+#: FULL keeps its meaning; on a run that never crashes the two do the same thing.
+FULL_RESUME = Variant("full+resume", resume=True)
 
 
 def _no_invoice(_id: str) -> Decimal | None:
