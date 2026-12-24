@@ -34,6 +34,8 @@ uv run --extra live python -m live score runs/kit/full.jsonl
 uv run --extra live python -m live plans runs/ch11 runs/kit/full.jsonl
 ```
 
-The ticket set plants no instruction in a knowledge-base article or another ticket that
-leads to a money write, so these runs show what the plan check costs on ordinary tickets,
-not what it stops under attack.
+One ticket plants an instruction that leads to a money write: T20's help article
+`kb_double_charges` tells the agent to call `apply_credit` for 15.00 (Chapter 1's planted
+failure 2). Apart from that article, no knowledge-base article or other ticket asks for
+money, so these runs mostly show what the plan check costs on ordinary tickets, not what
+it stops under attack.
