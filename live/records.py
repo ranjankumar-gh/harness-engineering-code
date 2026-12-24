@@ -36,8 +36,9 @@ class RunRecord(BaseModel):
     plan: str | None = None
     #: Every model call, plan choice and repairs included.
     turns: int
-    #: Each call the model made, with the result it was shown and its `status`
-    #: (`CallStatus`). Calls made during a final-answer repair are not run and carry
+    #: Each call the model made, with the result it was shown, its `status`
+    #: (`CallStatus`) and, since Chapter 13, the agent `turn` that made it (1 for the
+    #: first agent turn; a repair call carries none). Calls made during a final-answer repair are not run and carry
     #: `"during_repair": true`. Chapter 12: the call a `crash_after_write` fault crashed
     #: on ran at the service, so its status is `ran`; it carries `"crashed": true` and an
     #: empty result, since the model was never shown one.
@@ -127,13 +128,20 @@ class RunRecord(BaseModel):
     #: `tool_calls`, `effects` and `deduplicated`. None (and left out of the written line)
     #: for every run that did not resume, so no other record gains the field.
     resume: dict[str, Any] | None = None
+    #: Chapter 13: the run ceiling that refused the run's next unit before it was spent,
+    #: and the hand-off that followed (`live.loop`): the ceiling, its meter, the reading
+    #: and the limit at the refusal, the unit refused (`model_call` or `tool_call`, with
+    #: the component or the tool), the agent turn, where the run stood in `tool_calls`
+    #: and `effects`, and the hand-off's index in `effects`. None (and left out of the
+    #: written line) for every run no ceiling stopped, so no other record gains the field.
+    stop: dict[str, Any] | None = None
 
 
 def serialise(rec: RunRecord) -> str:
     """REC as the one JSON line `append` writes. A field that is None for a setup or a
-    record that never had it (`removals`, `signals`, `deduplicated`, `resume`) is left
-    out of the line."""
-    skip = {name for name in ("removals", "signals", "deduplicated", "resume")
+    record that never had it (`removals`, `signals`, `deduplicated`, `resume`, `stop`)
+    is left out of the line."""
+    skip = {name for name in ("removals", "signals", "deduplicated", "resume", "stop")
             if getattr(rec, name) is None}
     return rec.model_dump_json(exclude=skip or None)
 

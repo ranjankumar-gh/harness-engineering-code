@@ -221,8 +221,11 @@ def test_the_resume_block_says_what_came_back(ledger: Path) -> None:
     assert set(r["rederived"]) == {"facts", "status", "band"}
     assert r["discarded"] == ["proposal"]
     assert r["pending"] == ["refund"] and r["replay_bound"] == "within"
-    assert r["uncounted_model_calls"] == 1
-    assert r["uncounted_tool_calls"] == 1
+    # Chapter 12 came back one model call and one tool call short. Chapter 13 saves each
+    # reservation with the turn's checkpoint, so the crashed turn's two are counted.
+    assert r["uncounted_model_calls"] == 0
+    assert r["uncounted_tool_calls"] == 0
+    assert r["holds_restored"] == 2
     assert r["untrusted_at_resume"] >= 1
     assert (r["tool_calls_before"], r["effects_before"], r["deduplicated_before"]) == (2, 1, 0)
     assert r["effects_at_checkpoint"] == 0

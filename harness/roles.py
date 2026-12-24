@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Callable, Generic, Mapping, Protocol, TypeVar, runtime_checkable
 
@@ -287,9 +288,18 @@ class Harness(Generic[FactsT]):
         closed: Chapter 9's gate refuses a rule whose required verdict is absent."""
         at = self._clock()
 
+        # Chapter 13. A bound that can reserve is asked whether this tool call fits,
+        # before it is made; `check` answers only whether the run is over already, which
+        # is a receipt. The worst case of a tool call is the call itself, with its tool
+        # named so a per-tool count reads the journal and nothing the model wrote.
+        worst = Spend("harness.act", tool_calls=1, tool=proposal.tool)
         for bound in self._registry.bounds:
             try:
-                bound.check(run)
+                reserving = getattr(bound, "reserve", None)
+                if callable(reserving):
+                    reserving(run, worst)
+                else:
+                    bound.check(run)
             except BoundExceeded as exc:
                 self._recorder.record(bound.name, Role.BOUND, "exceeded", at, exc.detail)
                 raise
@@ -341,15 +351,22 @@ class Harness(Generic[FactsT]):
 
         # The closer. This was `run.budget.tool_calls += 1` until the closing chapter, a
         # nested mutation of exactly the kind `harness/graph/resilience.py` carries a
-        # comment warning against: Chapter 12 measured that it reaches SqliteSaver and
-        # never reaches Postgres. Chapter 3 wrote it here, nine chapters before that
-        # measurement, and when Chapter 13 moved every graph node off the pattern nobody
-        # came back for the executor. It was not put back. It was never taken out.
+        # comment warning against: a nested mutation that Chapter 12 measured reaching
+        # the SQLite saver and not the in-memory one. Chapter 3 wrote it here, nine
+        # chapters before that measurement, and when Chapter 13 moved every graph node
+        # off the pattern nobody came back for the executor. It was not put back. It was
+        # never taken out.
         #
         # The journal is the same one Chapter 13 gave the graph layer. A caller running
         # this inside a node still has to return what changed; `act` cannot do that for
         # them, and the closing chapter is about what that costs.
-        spent = Spend("harness.act", tool_calls=1)
+        # Chapter 13: the entry names the tool, and for a money write the amount the
+        # gate resolved from the ledger, so a per-tool count and total read true.
+        amount = getattr(consequence, "amount", None)
+        spent = Spend(
+            "harness.act", tool_calls=1, tool=proposal.tool,
+            amount=amount if isinstance(amount, Decimal) else Decimal("0"),
+        )
         run.spend = run.spend + (spent,)
         run.budget = run.budget.after(spent)
         return self._tools[proposal.tool](**dict(proposal.arguments))

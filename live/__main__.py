@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings`.
 
     run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
           --repeats N
@@ -84,6 +84,16 @@
           records: new-identity (the keys miss; each recognised repeat a second effect,
           re-scored) and plan-chosen-again (a late freeze; every call after the resume
           refused, re-scored). No model call.
+    ceilings PATHS...
+          Chapter 13 (live/ceilings.py): per run, the model calls, tool calls and cost
+          against the run ceilings as shipped, and the runs a ceiling stopped; per set,
+          for the records run with budget_scale below 1: runs stopped by each ceiling,
+          the agent turn the stop landed on, stopped runs that had written (by tool) and
+          that had moved money before any reply, hand-offs the stop made, billed calls
+          refused before the spend, right by label and spend; then the same runs as the
+          pre-Chapter-13 receipt would have left them, labelled derived; and per set, the
+          unsqueezed FULL records given, as the baseline from another commit. No model
+          call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -504,6 +514,8 @@ def parser() -> argparse.ArgumentParser:
                     help="skip the derived replay of each run's first plan-check refusal")
     rs = sub.add_parser("resumes")
     rs.add_argument("paths", type=Path, nargs="+")
+    cg = sub.add_parser("ceilings")
+    cg.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -690,6 +702,14 @@ def _resumes(a: argparse.Namespace) -> int:
     return 0
 
 
+def _ceilings(a: argparse.Namespace) -> int:
+    from live.ceilings import report
+    from live.replay import load_records
+
+    print(report(load_records(a.paths)), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -704,7 +724,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
                 "retries": _retries, "keys": _keys, "plans": _plans,
-                "resumes": _resumes}
+                "resumes": _resumes, "ceilings": _ceilings}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

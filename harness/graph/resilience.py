@@ -48,7 +48,7 @@ def make_call_node(
     def call(state: RunState[Any]) -> dict[str, Any]:
         # Chapter 13 moved this counter onto the channel and under its own name. It was
         # `state.budget.tool_calls += 1`: the wrong counter, and a nested mutation that
-        # Chapter 12 showed reaches SqliteSaver and never reaches Postgres.
+        # Chapter 12 measured reaching the SQLite saver and not the in-memory one.
         spent: list[Spend] = []
 
         def paid() -> dict[str, Any]:
