@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys`.
 
     run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
@@ -9,8 +9,10 @@
           is the full harness with every amount band removed from its policy gate, the
           rules and required checks kept (Chapter 9, live/variants.py). The faults are
           provider_503, crash_after_turn, budget_scale, format_drift, bad_model,
-          summarise_limits and billing_503 (live/faults.py). A set is three repeats of
-          every ticket: repeats 0-2 are set 1, 3-5 set 2.
+          summarise_limits, billing_503 and lost_write_response (live/faults.py). A set
+          is three repeats of every ticket: repeats 0-2 are set 1, 3-5 set 2. Every run
+          through the harness sends an idempotency key with each keyed write (Chapter 10),
+          and refuses to start if the tool registry and the gate policy disagree.
           With no --tickets it runs the twenty main tickets; a payload copy (P01, a
           ticket with one planted article) runs only when named, and its score is
           printed on its own line, never in the main set's total.
@@ -56,6 +58,13 @@
           Chapter 8 (live/retries.py): per file and set, requests to the billing
           service's invoice read, the harness's retries and waits, and what the model did
           with a read it was shown failing. No model call.
+    keys PATHS...
+          Chapter 10 (live/keys.py): per set, the keyed writes, the repeats the billing
+          service deduplicated, and the without-keys side derived from the same records
+          (each deduplicated repeat restored as a second effect, with its money, and the
+          run re-scored by its label); then the tool census (calls by status, admission
+          refusals by kind, text over its advertised limit, undeclared arguments,
+          repeated writes). No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -465,6 +474,8 @@ def parser() -> argparse.ArgumentParser:
     ce.add_argument("--out", type=Path, default=None)
     rt = sub.add_parser("retries")
     rt.add_argument("paths", type=Path, nargs="+")
+    ky = sub.add_parser("keys")
+    ky.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -625,6 +636,14 @@ def _retries(a: argparse.Namespace) -> int:
     return 0
 
 
+def _keys(a: argparse.Namespace) -> int:
+    from live.keys import report
+    from live.replay import load_records
+
+    print(report([r for _src, r in load_records(a.paths)]), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -638,7 +657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
-                "retries": _retries}
+                "retries": _retries, "keys": _keys}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

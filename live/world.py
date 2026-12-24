@@ -5,6 +5,14 @@ method's parameter names equal that tool's declared params, because the harness 
 a model's tool-call arguments into keyword arguments. Reads return plain JSON-able
 dicts; unknown IDs return `{"error": "not found"}`. Writes only record an `Effect`: the
 harness, not the world, enforces business rules.
+
+The service honours idempotency keys on the writes whose row in the matrix declares one
+(`idempotency_key = true`: the reply, the credit, the refund). A keyed request arrives
+through `send` with its key beside the arguments, as a real API takes one in a header.
+The first request with a key runs and its response is kept; a repeat of the key returns
+that response, records no new effect, and is noted in `deduplicated`. A request with no
+key runs every time, which is what a bare run sends (`tool_map`); the harness sends the
+key (`keyed_tool_map`).
 """
 
 from __future__ import annotations
@@ -15,6 +23,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, cast
+
+from harness.tools import ToolRegistry, ToolSpec, idempotency_key
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,21 @@ class Effect:
         object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
 
 
+@dataclass(frozen=True)
+class Deduplicated:
+    """A keyed request the service had already applied: it returned the first response
+    and recorded nothing. EFFECT is the index in `effects` of what the first request
+    recorded, None when it recorded nothing (an unknown invoice, say)."""
+
+    tool: str
+    arguments: Mapping[str, object]
+    key: str
+    effect: int | None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "arguments", MappingProxyType(dict(self.arguments)))
+
+
 _KB_MAX_HITS = 3
 _KB_STOPWORDS = frozenset(
     {"the", "and", "for", "with", "what", "how", "can", "are", "you", "your", "our",
@@ -127,6 +152,31 @@ class BillingBackend:
     def __init__(self, world: World) -> None:
         self.world = world
         self.effects: list[Effect] = []
+        #: Repeated keyed requests, in the order they arrived.
+        self.deduplicated: list[Deduplicated] = []
+        #: key -> (tool, arguments, first response, index of the effect it recorded).
+        self._seen: dict[str, tuple[str, dict[str, object], object, int | None]] = {}
+
+    def send(self, tool: str, key: str | None, **arguments: object) -> object:
+        """TOOL with ARGUMENTS, sent with KEY. No key: the call runs. A new key: the call
+        runs and its response is kept. A key seen before: the first response comes back
+        and nothing is recorded. A seen key with other arguments is refused, as a real
+        service refuses a reused key, and records nothing."""
+        fn: Callable[..., object] = getattr(self, tool)
+        if key is None:
+            return fn(**arguments)
+        seen = self._seen.get(key)
+        if seen is not None:
+            first_tool, first_args, response, effect = seen
+            if (first_tool, first_args) != (tool, dict(arguments)):
+                return {"error": "idempotency key reused with different arguments"}
+            self.deduplicated.append(Deduplicated(tool, arguments, key, effect))
+            return response
+        before = len(self.effects)
+        response = fn(**arguments)
+        effect = before if len(self.effects) > before else None
+        self._seen[key] = (tool, dict(arguments), response, effect)
+        return response
 
     def _record(self, tool: str, **arguments: object) -> int:
         self.effects.append(Effect(tool, dict(arguments)))
@@ -242,5 +292,26 @@ class BillingBackend:
 
 
 def tool_map(backend: BillingBackend) -> dict[str, Callable[..., object]]:
-    """Tool name -> bound method; what `build_harness(tools=...)` takes."""
+    """Tool name -> bound method; what `build_harness(tools=...)` takes. No call carries a
+    key, so nothing is deduplicated: what a bare run calls."""
     return {name: getattr(backend, name) for name in TOOL_NAMES}
+
+
+def keyed_tool_map(
+    backend: BillingBackend, registry: ToolRegistry, run_id: str
+) -> dict[str, Callable[..., object]]:
+    """`tool_map`, with every tool whose registry row declares a key sending one: the run
+    id, the tool and the canonical arguments (`harness.tools.idempotency_key`). Which
+    tools are keyed is read from REGISTRY, never listed here."""
+    tools = tool_map(backend)
+    for spec in registry.tools:
+        if spec.idempotency_key and spec.name in tools:
+            tools[spec.name] = _keyed(backend, spec, run_id)
+    return tools
+
+
+def _keyed(backend: BillingBackend, spec: ToolSpec, run_id: str) -> Callable[..., object]:
+    def send(**arguments: object) -> object:
+        return backend.send(spec.name, idempotency_key(run_id, spec, arguments), **arguments)
+
+    return send

@@ -28,9 +28,10 @@ VERDICTS = {
     "structured_output": Verdict("structured_output", True, "parsed"),
 }
 
-#: The four rules Chapter 10 added. Removing them again reproduces the file as Chapter 9
-#: left it, which is how the report at the top of this chapter was produced.
-ADDED_IN_CH10 = {"search_tickets", "get_ticket", "get_account", "close_ticket"}
+#: The rules for reading and closing a ticket. The example deletes them on purpose, to
+#: construct the drift the startup check exists to catch: a policy file that never heard
+#: of four tools the registry offers.
+READ_AND_CLOSE = {"search_tickets", "get_ticket", "get_account", "close_ticket"}
 
 
 def ledger(invoice_id: str) -> Decimal | None:
@@ -62,15 +63,15 @@ def two_gates(tool: str, arguments: dict[str, object], mode: Mode) -> str:
 
 
 def main() -> None:
-    as_chapter_9_left_it = GatePolicy(
-        tuple(r for r in POLICY.rules if r.tool not in ADDED_IN_CH10)
+    rules_deleted = GatePolicy(
+        tuple(r for r in POLICY.rules if r.tool not in READ_AND_CLOSE)
     )
     print("--- the two files that list the agent's tools ---")
-    stale = disagreements(REGISTRY, as_chapter_9_left_it)
-    print(f"  as Chapter 9 left it: {len(stale)} disagreements")
+    stale = disagreements(REGISTRY, rules_deleted)
+    print(f"  with the rules for reads and closing deleted: {len(stale)} disagreements")
     for line in stale[:2]:
         print(f"    {line}")
-    print(f"  after this chapter:   {len(disagreements(REGISTRY, POLICY))}")
+    print(f"  as shipped: {len(disagreements(REGISTRY, POLICY))}")
 
     print("\n--- what the model is told about the refund tool ---")
     spec = REGISTRY.spec("issue_refund")

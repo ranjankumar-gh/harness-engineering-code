@@ -350,3 +350,29 @@ def test_a_refused_proposal_never_reaches_the_policy_gate() -> None:
 
     assert [d.gate for d in out["decisions"]] == ["tool-admission"]
     assert out["decisions"][-1].disposition == "refuse"
+
+
+# ------------------------------------------------------ the check at startup
+
+
+def test_the_harness_refuses_to_start_when_the_two_files_disagree() -> None:
+    from harness.agent import Artifacts, build_harness
+    from harness.tools import ToolsDisagree
+
+    shipped = Artifacts.load()
+    build_harness(shipped)  # agrees, so it starts
+    thinner = replace(shipped, gates=GatePolicy(
+        tuple(r for r in shipped.gates.rules if r.tool != "close_ticket")
+    ))
+    with pytest.raises(ToolsDisagree) as raised:
+        build_harness(thinner)
+    report = str(raised.value)
+    assert "2 disagreements" in report
+    for line in disagreements(thinner.tools, thinner.gates):
+        assert line in report
+
+
+def test_require_agreement_is_silent_when_they_agree() -> None:
+    from harness.tools import require_agreement
+
+    require_agreement(REGISTRY, POLICY)

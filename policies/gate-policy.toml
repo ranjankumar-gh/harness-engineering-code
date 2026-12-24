@@ -9,10 +9,10 @@
 # ------------------------------------------------------------------ reads
 # Reversible, no amount, nothing to threshold. Code decides.
 
-# Chapter 10 added these four. The tool registry offered them in both modes and this
-# file had no rule for any of them, so under Chapter 9's fail-closed rule the agent could
-# read a ticket, reason about it perfectly, and then fail to close it. Two files listed
-# the same tools by hand and disagreed within one chapter of each other.
+# Every tool the registry offers needs a rule here in every mode it is offered. Delete
+# the rules for the ticket and account reads and for closing, and under the fail-closed
+# rule the agent could read nothing it needs and close nothing it settled; the harness
+# now refuses to start instead (`harness.tools.require_agreement`).
 
 [[rule]]
 tool = "search_tickets"
