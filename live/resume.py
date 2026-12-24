@@ -17,6 +17,12 @@ does not), and the spec decides what the resumed run holds (`harness.checkpoint.
 - read again: the facts, the band, the status;
 - dropped: the proposal.
 
+Chapter 13: every unit the run reserves after a checkpoint (each model call, each tool
+call) is saved with that checkpoint as a hold before it is spent, and a hold whose unit
+was refused is let go. A resume adds the holds to the restored budget and journal, so the
+crashed turn's model call and tool call come back counted: before this, every resume came
+back one of each short (`uncounted_model_calls`, `uncounted_tool_calls`).
+
 The replay bound is asked about the step the run stopped on before anything continues,
 and the run goes on from the last saved turn. The turn that crashed was never saved, so
 the model is asked it again, from a window that does not hold the write it made then.
@@ -27,7 +33,7 @@ live loop imports it only for `full+resume`, so every other setup runs without i
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from harness.checkpoint import (
@@ -38,7 +44,7 @@ from harness.checkpoint import (
     restore,
 )
 from harness.components.resume import ReplayBound
-from harness.state import RunState
+from harness.state import RunState, Spend
 
 #: What the live loop holds outside `RunState`, which the spec's window section must rule on.
 WINDOW: tuple[str, ...] = ("messages",)
@@ -66,6 +72,9 @@ class Saved:
     tool_calls: int
     effects: int
     deduplicated: int
+    #: Chapter 13: the units reserved since this checkpoint, serialized. A unit is held
+    #: here before it is spent, so a crash in the middle of a turn leaves it counted.
+    held: tuple[str, bytes] | None = None
 
 
 class TurnCheckpointer:
@@ -81,6 +90,7 @@ class TurnCheckpointer:
         self._serde = JsonPlusSerializer(allowed_msgpack_modules=list(ALLOWED))
         self.last: Saved | None = None
         self.saves = 0
+        self._held: list[Spend] = []
 
     def save(
         self,
@@ -92,6 +102,7 @@ class TurnCheckpointer:
         effects: int,
         deduplicated: int,
     ) -> None:
+        self._held = []   # a new checkpoint holds everything spent so far
         self.last = Saved(
             turn=turn,
             state=self._serde.dumps_typed(state),
@@ -101,6 +112,39 @@ class TurnCheckpointer:
             deduplicated=deduplicated,
         )
         self.saves += 1
+
+    def hold(self, spent: Spend) -> None:
+        """Save SPENT with the last checkpoint before it is spent. Nothing to save it with
+        before the first checkpoint: a crash then has no checkpoint to resume from."""
+        if self.last is None:
+            return
+        self._held.append(spent)
+        self._write_holds()
+
+    def release(self, spent: Spend) -> None:
+        """Let go of SPENT's hold: the unit was refused, so nothing was spent."""
+        if spent in self._held:
+            self._held.remove(spent)
+            self._write_holds()
+
+    def _write_holds(self) -> None:
+        assert self.last is not None
+        self.last = replace(self.last, held=self._serde.dumps_typed(tuple(self._held)))
+
+    def held(self) -> tuple[Spend, ...]:
+        """The holds saved with the last checkpoint, deserialized."""
+        if self.last is None or self.last.held is None:
+            return ()
+        return tuple(rehydrate_spend(s) for s in self._serde.loads_typed(self.last.held))
+
+    def take_held(self) -> tuple[Spend, ...]:
+        """The holds, handed to a resume that pays them into its state, and let go: from
+        here they are in the run's journal, and holding them too would count them twice."""
+        held = self.held()
+        if self.last is not None:
+            self._held = []
+            self._write_holds()
+        return held
 
     def load(self) -> tuple[Saved, RunState[Any], list[dict[str, object]]]:
         """The last checkpoint, deserialized: its record, the state as the store hands it
@@ -143,6 +187,23 @@ def restored_state(
     """SAVED under the Restore Line, with every re-derived field read from FRESH: the run
     state the loop has just built against the world as it is now."""
     return restore(spec, saved, {name: getattr(fresh, name) for name in spec.rederived})
+
+
+def rehydrate_spend(value: Any) -> Spend:
+    """A Spend as the serializer hands one back: the object itself, or its fields."""
+    if isinstance(value, Spend):
+        return value
+    if isinstance(value, dict):
+        return Spend(**value)
+    raise TypeError(f"not a saved hold: {value!r}")
+
+
+def with_holds(state: RunState[Any], held: tuple[Spend, ...]) -> RunState[Any]:
+    """STATE with HELD paid into its journal and budget: the units the crashed turn had
+    reserved, which the checkpoint taken before that turn does not hold."""
+    state.spend = tuple(state.spend) + held
+    state.budget = state.budget.after(*held)
+    return state
 
 
 def restored_window(

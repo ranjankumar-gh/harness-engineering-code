@@ -92,9 +92,16 @@ class FanOutLimit:
 
 @dataclass(frozen=True)
 class Price:
+    """One model's prices, per million tokens. The cache rates are optional, because a
+    call shape is priced at the base input rate: a worst case assumes nothing was cached.
+    The live record prices its calls with them (`live.pricing`), from this one table."""
+
     model: str
     input_per_mtok: Decimal
     output_per_mtok: Decimal
+    cache_write_5m_per_mtok: Decimal | None = None
+    cache_write_1h_per_mtok: Decimal | None = None
+    cache_read_per_mtok: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -183,6 +190,14 @@ class RunBudgetConfig:
                     p["model"],
                     Decimal(p["input_per_mtok"]),
                     Decimal(p["output_per_mtok"]),
+                    *(
+                        None if p.get(k) is None else Decimal(p[k])
+                        for k in (
+                            "cache_write_5m_per_mtok",
+                            "cache_write_1h_per_mtok",
+                            "cache_read_per_mtok",
+                        )
+                    ),
                 )
                 for p in raw.get("price", [])
             }
@@ -400,6 +415,39 @@ def unreachable(config: RunBudgetConfig) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _affordability(
+    config: RunBudgetConfig,
+    ladder: RepairLadder,
+    resilience: ResiliencePolicy,
+    node: str,
+) -> list[tuple[bool, str]]:
+    """Each band's answer, with whether it is a failure."""
+    calls = (1 + ladder.model_calls_at_worst) * resilience.retry.max_attempts
+    one = config.worst_call(node)
+    found: list[tuple[bool, str]] = []
+    for band in sorted({c.band for c in config.ceilings}):
+        cap = config.limit(Meter.MODEL_CALLS, band)
+        if cap is not None:
+            fits = int(cap) // calls
+            if fits < 1:
+                found.append((True,
+                    f"{band}: one worst-case proposal is {calls} model calls and "
+                    f"the run may make {cap}"
+                ))
+            else:
+                found.append((False,
+                    f"{band}: {cap} model calls pay for {fits} worst-case "
+                    f"proposal(s) of {calls} calls"
+                ))
+        cost_cap = config.limit(Meter.COST, band)
+        if cost_cap is not None and one.cost * calls > cost_cap:
+            found.append((True,
+                f"{band}: one worst-case proposal costs {one.cost * calls} and "
+                f"the run may spend {cost_cap}"
+            ))
+    return found
+
+
 def unaffordable(
     config: RunBudgetConfig,
     ladder: RepairLadder,
@@ -410,32 +458,11 @@ def unaffordable(
     """A budget that cannot pay for one proposal's worst case refuses the job it bounds.
 
     One proposal is the first call plus every rung of Chapter 7's ladder that costs a
-    call, and each of those may be retried Chapter 8's number of times.
+    call, and each of those may be retried Chapter 8's number of times. The report also
+    says how many such proposals a band that can afford one pays for; `require_budget`
+    refuses only the lines that say it cannot.
     """
-    calls = (1 + ladder.model_calls_at_worst) * resilience.retry.max_attempts
-    one = config.worst_call(node)
-    found: list[str] = []
-    for band in sorted({c.band for c in config.ceilings}):
-        cap = config.limit(Meter.MODEL_CALLS, band)
-        if cap is not None:
-            fits = int(cap) // calls
-            if fits < 1:
-                found.append(
-                    f"{band}: one worst-case proposal is {calls} model calls and "
-                    f"the run may make {cap}"
-                )
-            else:
-                found.append(
-                    f"{band}: {cap} model calls pay for {fits} worst-case "
-                    f"proposal(s) of {calls} calls"
-                )
-        cost_cap = config.limit(Meter.COST, band)
-        if cost_cap is not None and one.cost * calls > cost_cap:
-            found.append(
-                f"{band}: one worst-case proposal costs {one.cost * calls} and "
-                f"the run may spend {cost_cap}"
-            )
-    return tuple(found)
+    return tuple(text for _, text in _affordability(config, ladder, resilience, node))
 
 
 def split(config: RunBudgetConfig, resilience: ResiliencePolicy) -> tuple[str, ...]:
@@ -508,6 +535,56 @@ def recursion_limit(config: RunBudgetConfig, band: str) -> int:
             f"{band} has no depth ceiling to derive a recursion limit from"
         )
     return int(depth) + 3
+
+
+def turn_cap(config: RunBudgetConfig) -> int:
+    """The live loop's turn cap, derived from the model-call ceiling, never declared.
+
+    One above the largest run-scope model-call limit. Every agent turn is a model call
+    and the plan choice is one more, so the ceiling refuses its call, with its reason,
+    before the cap is reached. A cap declared beside the ceiling was the live stop
+    until this chapter: twelve turns could never make twenty calls, so the ceiling's
+    reason was never the one a stopped run gave. Read from the files as shipped, so a
+    squeeze (`budget_scale`) leaves the cap where it is and bare runs get the same one.
+    """
+    limits = [
+        c.limit for c in config.ceilings
+        if c.meter is Meter.MODEL_CALLS and c.scope is Scope.RUN
+    ]
+    if not limits:
+        raise CeilingError("no run-scope model-call ceiling to derive a turn cap from")
+    return int(max(limits)) + 1
+
+
+class BudgetUndecided(CeilingError):
+    """The budget config and the files it is checked against disagree at startup."""
+
+
+def require_budget(
+    config: RunBudgetConfig,
+    ladder: RepairLadder,
+    resilience: ResiliencePolicy,
+    registry: ToolRegistry,
+    policy: GatePolicy,
+    table: BandTable,
+) -> None:
+    """Refuse to start when any of the four budget checks reports a failure.
+
+    Beside Chapter 10's `require_agreement`, Chapter 11's `require_reachable` and
+    Chapter 12's `require_restore_line`. Each check compares this file with another
+    one (the ladder and the retry policy, the fan-outs and the ceilings, Chapter 8's
+    number, the registry and the gate's bands), and a disagreement found at startup
+    is one no run has to find by being refused for the wrong reason.
+    """
+    found = [text for failed, text in
+             _affordability(config, ladder, resilience, "propose") if failed]
+    found += [*unreachable(config), *split(config, resilience),
+              *unenforceable(config, registry, policy, table)]
+    if found:
+        raise BudgetUndecided(
+            "the budget config disagrees with the files it is checked against, so the "
+            "harness will not start:\n" + "\n".join(f"  - {f}" for f in found)
+        )
 
 
 def attribute(journal: Sequence[Spend]) -> dict[str, Budget]:

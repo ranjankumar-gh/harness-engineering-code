@@ -114,8 +114,10 @@ class Spend:
 
     Every unit of spend names the component that caused it, which is what makes cost a
     sensor: a total says the run was expensive, and only a journal says which control
-    made it so. `tool` and `amount` are set when the spend was a tool call that moves
-    money, so a per-tool ceiling can count and sum without reading any proposal.
+    made it so. `tool` names the tool when the spend was a tool call, and `amount` is
+    set when that call moves money, so a per-tool ceiling can count and sum without
+    reading any proposal. The executor writes both since Chapter 13's live increment;
+    before it the live journal named no tool, and a per-tool count read 0.
     """
 
     component: str

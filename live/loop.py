@@ -50,6 +50,21 @@ write took effect), resumes from the last one in the same run and the same recor
 replay bound asked about the step the run stopped on, and the crashed turn asked again.
 `max_turns` counts the agent turns of both halves. Every other setup ends a crashed run
 as an error.
+
+Chapter 13: the run ceilings reserve before the spend. Before each model call (the plan
+choice, each agent turn, each re-ask) the loop reserves the live call shape's worst case
+from `policies/run-budget.toml`, and before each tool call the executor reserves the call
+(`Harness.act`); a unit that would carry the run past a ceiling is refused before it is
+spent. The refusal stops the run and hands the ticket to a person, with the ceiling's
+name and reason (`stop`), and the escape hatch is exempt from the run ceilings, so a run
+over its ceiling can still hand itself on. Each model call is journaled by what made it
+(`live.plan`, `live.agent`, `live.reask`): its count when reserved, its tokens and cost,
+priced from the one price table, when settled. Under `full+resume` every reservation is
+saved with the turn's checkpoint, so a resume counts the crashed turn (`live.resume`).
+The run refuses to start, too, when the budget config fails one of its four checks
+(`harness.ceilings.require_budget`); the checks read the files as shipped, and the
+`budget_scale` fault is injected after them, as every fault is. The turn cap is derived
+from the model-call ceiling (`turn_cap`), one above it, so the ceiling stops a run first.
 """
 
 from __future__ import annotations
@@ -57,7 +72,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -68,7 +83,7 @@ from harness.authority import Band
 from harness.billing import BillingFacts
 from harness.billing import Invoice as LedgerInvoice
 from harness.boundary import Context, Origin
-from harness.ceilings import Meter
+from harness.ceilings import Meter, reading, require_budget, reserve, turn_cap
 from harness.checkpoint import (
     InMemoryEffectLog,
     RestoreLineUndecided,
@@ -80,7 +95,8 @@ from harness.components.validation import RepairRunner, StructuredOutput
 from harness.errors import BoundExceeded, Refused
 from harness.merge import MergePolicyError, require_reachable
 from harness.repair import RepairLadder
-from harness.roles import Correction, Harness, Recorder
+from harness.resilience import ResiliencePolicy
+from harness.roles import Correction, Harness, Recorder, Role
 from harness.signals import SignalLog, SignalRecorder
 from harness.state import Draft, Proposal, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry, require_agreement
@@ -99,6 +115,8 @@ from live.faults import (
 )
 from live.intake import enter
 from live.model import ChatModel, ModelTurn, ProviderFailed
+from live.pricing import RATES
+from live.pricing import cost as price_tokens
 from live.records import CallStatus, Outcome, RunRecord
 from live.resume import (
     WINDOW,
@@ -107,6 +125,7 @@ from live.resume import (
     pending_node,
     restored_state,
     restored_window,
+    with_holds,
 )
 from live.retry import ReadRetry
 from live.stream import SCHEMA, as_line
@@ -117,6 +136,7 @@ from live.world import BillingBackend, keyed_tool_map, tool_map
 
 POLICIES = Path(__file__).resolve().parents[1] / "policies"
 LADDER = RepairLadder.load(POLICIES / "repair-ladder.toml")
+RESILIENCE = ResiliencePolicy.load(POLICIES / "resilience.toml")
 
 #: The final answer's fields. `StructuredOutput` checks their presence; nothing else.
 FINAL_FIELDS: tuple[str, ...] = ("action", "amount", "invoice_id", "reply")
@@ -136,6 +156,12 @@ ORIGIN_OF: dict[str, Origin] = {
 #: The bound names `RunCeilings` raises for a run-level ceiling: one per meter. Other
 #: bounds (per-tool counts and totals, fan-out width) refuse the call and the run goes on.
 RUN_CEILINGS = frozenset(f"{m.value}-ceiling" for m in Meter)
+#: The registered control that holds them, and the call shape every live model call
+#: reserves (`policies/run-budget.toml`).
+RUN_CEILINGS_CONTROL = "run-ceilings"
+LIVE_CALL = "live.model"
+#: What made a model call, as the journal names it.
+PLAN_CALL, AGENT_CALL, REASK_CALL = "live.plan", "live.agent", "live.reask"
 
 STRUCTURED_OUTPUT = "structured-output"
 MERGE_GATE = "merge-gate"
@@ -301,16 +327,21 @@ def assemble(
     run refuses to start (`ToolsDisagree`) when the registry and the gate policy disagree,
     or (`StepsUnreachable`, Chapter 11) when the merge policy and the registry do, or
     (`RestoreLineUndecided`, Chapter 12) when the checkpoint spec leaves a field, a write
-    or the loop's message list undecided. Bare sends no key and checks nothing: it has no
+    or the loop's message list undecided, or (`BudgetUndecided`, Chapter 13) when the
+    budget config fails one of its four checks. Bare sends no key and checks nothing: it has no
     policy to disagree with. BACKEND, when given, is the billing service a resumed run
     works against again (Chapter 12): the service outlives the crash.
     """
     world = ticket.world
     backend = BillingBackend(world) if backend is None else backend
-    artifacts = scale_ceilings(
-        ablate(_ARTIFACTS if base is None else base, variant.omit), faults.budget_scale
-    )
+    shipped = ablate(_ARTIFACTS if base is None else base, variant.omit)
+    # Chapter 13: the budget checks read the files as shipped. The squeeze is a fault,
+    # injected after startup like every other; checked, it would refuse every run it
+    # squeezes (four model calls cannot pay for one worst-case proposal of twelve).
+    artifacts = scale_ceilings(shipped, faults.budget_scale)
     if not variant.bare:
+        require_budget(shipped.budget, LADDER, RESILIENCE, shipped.tools, shipped.gates,
+                       shipped.bands)
         require_agreement(artifacts.tools, artifacts.gates)
         require_reachable(artifacts.merge, frozenset(t.name for t in artifacts.tools.tools))
         require_restore_line(artifacts.checkpoint, RunState, artifacts.tools)
@@ -446,6 +477,25 @@ class _Tally:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
+    #: Chapter 13. Reserves a model call's worst case; raises BoundExceeded to refuse it.
+    #: None when the run has no run ceilings (bare, or the control ablated).
+    reserve: Callable[[Spend], None] | None = None
+    #: The worst case one live model call may cost, from the call shape.
+    worst: Spend | None = None
+    #: Told of each model call held in the journal before it is made (the checkpoint).
+    on_hold: Callable[[Spend], None] | None = None
+    #: The model name the table prices a call under when the provider reports no cost.
+    price_model: str = ""
+
+    def _cost(self, turn: ModelTurn) -> Decimal:
+        """One call's cost: the provider's own figure, else the one price table's; 0 for
+        a model the table does not price (the scripted model)."""
+        if turn.cost_usd is not None:
+            return turn.cost_usd
+        if self.price_model not in RATES:
+            return Decimal(0)
+        return price_tokens(self.price_model, turn.tokens_in, turn.tokens_out,
+                            turn.cached_in, turn.cache_write_in)
 
     def _bill(self, tokens_in: int, tokens_out: int, cached_in: int, cache_write_in: int,
               cost_usd: Decimal | None, duration_api_ms: int) -> None:
@@ -464,8 +514,21 @@ class _Tally:
         tools: list[dict[str, object]],
         *,
         unfaulted: bool = False,
+        component: str = AGENT_CALL,
     ) -> ModelTurn:
         used = self.plan_model if unfaulted and self.plan_model is not None else self.model
+        if self.state is not None:
+            # Chapter 13: reserve the call's worst case before it exists. A refusal
+            # raises here, so nothing is spent and the model is never asked.
+            if self.reserve is not None and self.worst is not None:
+                self.reserve(replace(self.worst, component=component))
+            # The count is paid when the call is reserved; the tokens and the cost when
+            # it settles. A crash in between still finds the call in the journal.
+            held = Spend(component, model_calls=1)
+            self.state.spend = self.state.spend + (held,)
+            self.state.budget = self.state.budget.after(held)
+            if self.on_hold is not None:
+                self.on_hold(held)
         try:
             turn = used.invoke(messages, tools)
         except Exception as exc:
@@ -479,10 +542,10 @@ class _Tally:
         self.protocol_misses += int(turn.protocol_miss)
         if self.state is not None:
             # The harness's own bounds count model calls (Chapter 13), so they are paid
-            # into the run's journal like any other spend.
+            # into the run's journal like any other spend, under what made them.
             spent = Spend(
-                "live.model", model_calls=1,
-                tokens_in=turn.tokens_in, tokens_out=turn.tokens_out,
+                component, tokens_in=turn.tokens_in, tokens_out=turn.tokens_out,
+                cost=self._cost(turn),
             )
             self.state.spend = self.state.spend + (spent,)
             self.state.budget = self.state.budget.after(spent)
@@ -534,7 +597,7 @@ def run_ticket(
     chapter: str,
     repeat: int,
     faults: Faults = NO_FAULTS,
-    max_turns: int = 12,
+    max_turns: int | None = None,
     budget_path: Path = BUDGET,
     sleep: Callable[[float], None] | None = None,
 ) -> RunRecord:
@@ -543,7 +606,10 @@ def run_ticket(
     The run is charged before the first model call; BudgetExceeded propagates and no
     record exists for a run that was not charged. A provider exception ends the run as
     `error`, a final answer that does not parse as `no_resolution`, and `max_turns`
-    agent turns without a final answer as `stopped`. Turns, tokens and the record's
+    agent turns without a final answer as `stopped`. MAX_TURNS None (what the live CLI
+    passes) is the cap derived from the model-call ceiling (Chapter 13, `turn_cap`), so a
+    ceiling stops the run first; a number is a test's own cap. A run ceiling that refuses
+    a unit stops the run as `stopped` and hands the ticket to a person (`stop`). Turns, tokens and the record's
     `turns` count every model call: the plan choice and repairs included. SLEEP is the
     retry's pause between attempts (Chapter 8), `time.sleep` when None (looked up at
     the call, so a test can patch it); tests pass one that does not wait.
@@ -616,7 +682,8 @@ def run_ticket(
     if not_admitted is None:  # a refused ticket makes no model call and is not charged
         charge(model.name, 1, budget_path)
     agent_model = wrap(model, faults, fault_seed)
-    tally = _Tally(agent_model, state, plan_model=model)
+    tally = _Tally(agent_model, state, plan_model=model, price_model=model.name)
+    cap = turn_cap(_ARTIFACTS.budget) if max_turns is None else max_turns
     plan: str | None = None
     outcome: Outcome = "stopped"
     error: str | None = None
@@ -631,7 +698,59 @@ def run_ticket(
     stopped_by: str | None = None
     #: Chapter 12: how the run came back after a crash; None when it never resumed.
     resume_block: dict[str, Any] | None = None
+    #: Chapter 13: the ceiling's refusal and the hand-off it made; None when no ceiling
+    #: stopped the run.
+    stop_block: dict[str, Any] | None = None
     checkpoints = TurnCheckpointer() if variant.resume and state is not None else None
+
+    def reserve_call(worst: Spend) -> None:
+        """Reserve one model call against the run's ceilings (Chapter 13)."""
+        assert asm.state is not None
+        reserve(asm.artifacts.budget, asm.artifacts.gates, asm.state, worst)
+
+    if state is not None and RUN_CEILINGS_CONTROL not in variant.omit:
+        tally.reserve = reserve_call
+        tally.worst = artifacts.budget.worst_call(LIVE_CALL)
+    if checkpoints is not None:
+        tally.on_hold = checkpoints.hold
+
+    def stop(bound: str, detail: str, unit: str, agent_turn: int, *,
+             component: str | None = None, tool: str | None = None) -> None:
+        """A run ceiling refused the run's next unit before it was spent: hand the ticket
+        to a person with the ceiling's name and reason, and record the stop. The
+        hand-off is the harness's act, made outside every bound (Chapter 9's rule)."""
+        nonlocal stopped_by, stop_block
+        assert asm.state is not None
+        meter = Meter(bound.removesuffix("-ceiling"))
+        limit = asm.artifacts.budget.limit(meter, asm.state.band)
+        effects_before = len(backend.effects)
+        handed = backend.route_to_human(f"harness: {bound}: {detail}")
+        stopped_by = bound
+        stop_block = {
+            "ceiling": bound,
+            "band": asm.state.band,
+            "meter": meter.value,
+            "reading": str(reading(asm.state.budget, meter)),
+            "limit": None if limit is None else str(limit),
+            "unit": unit,
+            "component": component,
+            "tool": tool,
+            "agent_turn": agent_turn,
+            "tool_calls_before": len(tally.tool_calls),
+            "effects_before": effects_before,
+            "handoff": {"effect": effects_before,
+                        "escalation_id": str(handed.get("escalation_id", ""))},
+        }
+
+    def refused_call(exc: BoundExceeded, component: str, agent_turn: int) -> None:
+        """The reservation refused a model call: record it as a bound's refusal, as the
+        executor records one, and stop."""
+        tally.refusals.append({"tool": None, "gate": exc.bound, "disposition": "bound",
+                               "reason": exc.detail})
+        if recorder is not None:
+            recorder.record(RUN_CEILINGS_CONTROL, Role.BOUND, "exceeded",
+                            datetime.now(timezone.utc), exc.detail)
+        stop(exc.bound, exc.detail, "model_call", agent_turn, component=component)
 
     def fault_record() -> dict[str, Any]:
         rec = dict(faults.as_record())
@@ -663,6 +782,7 @@ def run_ticket(
                 for d in backend.deduplicated
             ],
             final=final, outcome=outcome, error=error, stopped_by=stopped_by,
+            stop=stop_block,
             repair_rung=repair_rung, repair_calls=repair_calls[0],
             repair_tokens_in=repair_tokens[0], repair_tokens_out=repair_tokens[1],
             repair_cached_in=repair_tokens[2], repair_cache_write_in=repair_tokens[3],
@@ -682,22 +802,34 @@ def run_ticket(
             resume=resume_block,
         )
 
-    def dispatch(name: str, arguments: dict[str, object]) -> tuple[str, CallStatus]:
-        """Run one call; return what the model is shown and what became of the call."""
-        nonlocal stopped_by
+    def dispatch(name: str, arguments: dict[str, object],
+                 turn_now: int) -> tuple[str, CallStatus]:
+        """Run one call of agent turn TURN_NOW; return what the model is shown and what
+        became of the call. A run ceiling's refusal stops the run (`stop`)."""
         if outage is not None:
             outage.position = len(tally.tool_calls)  # the index this call is recorded at
         if lost is not None:
             lost.position = len(tally.tool_calls)
         if crash is not None:
             crash.position = len(tally.tool_calls)
+        # Chapter 13: the tool call is held with the checkpoint before it is made, and let
+        # go if nothing was spent (a gate or a bound refused it). A crash inside the tool
+        # leaves the hold in place, so the resumed budget counts the call.
+        held = Spend("harness.act", tool_calls=1, tool=name)
+        before = 0 if asm.state is None else asm.state.budget.tool_calls
+        if checkpoints is not None:
+            checkpoints.hold(held)
         called = call_tool(asm, name, arguments)
+        if checkpoints is not None and asm.state is not None and \
+                asm.state.budget.tool_calls == before:
+            checkpoints.release(held)
         if called.refusal is not None:
             tally.refusals.append(called.refusal)
         if called.error is not None:
             tally.errors.append(called.error)
         if called.bound in RUN_CEILINGS and stopped_by is None:
-            stopped_by = called.bound
+            stop(called.bound, str(called.refusal and called.refusal["reason"]),
+                 "tool_call", turn_now, tool=name)
         return called.text, called.status
 
     def save(turn: int, messages: list[dict[str, object]]) -> None:
@@ -723,6 +855,9 @@ def run_ticket(
                          recorder=recorder, around=around, backend=backend)
         assert fresh.state is not None
         came_back = restored_state(spec, saved_state, fresh.state)
+        # Chapter 13: the units the crashed turn reserved were saved with the checkpoint.
+        held = checkpoints.take_held()
+        with_holds(came_back.state, held)
         messages, window_restored = restored_window(spec, saved_messages, initial)
         node = pending_node(spec, tool)
         resume_block = {
@@ -739,6 +874,7 @@ def run_ticket(
                 dead.budget.model_calls - came_back.state.budget.model_calls,
             "uncounted_tool_calls":
                 dead.budget.tool_calls - came_back.state.budget.tool_calls,
+            "holds_restored": len(held),
             "untrusted_at_resume": len(came_back.state.context.untrusted_spans),
             "messages_restored": len(messages),
             "tool_calls_at_checkpoint": saved.tool_calls,
@@ -766,12 +902,20 @@ def run_ticket(
         # while the context still holds only the operator's spans.
         if state is not None:
             if MERGE_GATE not in variant.omit:
-                pick = tally.call(
-                    [{"role": "system", "content": PLAN_PROMPT},
-                     {"role": "user", "content": customer}],
-                    [],
-                    unfaulted=True,
-                )
+                try:
+                    pick = tally.call(
+                        [{"role": "system", "content": PLAN_PROMPT},
+                         {"role": "user", "content": customer}],
+                        [],
+                        unfaulted=True,
+                        component=PLAN_CALL,
+                    )
+                except BoundExceeded as exc:
+                    if exc.bound not in RUN_CEILINGS:
+                        raise
+                    refused_call(exc, PLAN_CALL, 0)
+                    outcome = "stopped"
+                    return
                 chosen = _pick_workflow(pick.text, [w.name for w in artifacts.merge.workflows])
                 if chosen is not None:
                     try:
@@ -789,8 +933,14 @@ def run_ticket(
         final_text: str | None = None
         agent_turns = 0
         save(0, messages)
-        while agent_turns < max_turns:
-            turn = tally.call(messages, schemas)
+        while agent_turns < cap:
+            try:
+                turn = tally.call(messages, schemas, component=AGENT_CALL)
+            except BoundExceeded as exc:
+                if exc.bound not in RUN_CEILINGS:
+                    raise
+                refused_call(exc, AGENT_CALL, agent_turns + 1)
+                break
             agent_turns += 1
             messages.append(_assistant(turn))
             if not turn.tool_calls:
@@ -800,14 +950,19 @@ def run_ticket(
             try:
                 for c in turn.tool_calls:
                     current = {"id": c.id, "name": c.name, "arguments": dict(c.arguments)}
-                    result, status = dispatch(c.name, dict(c.arguments))
-                    tally.tool_calls.append({**current, "result": result, "status": status})
+                    result, status = dispatch(c.name, dict(c.arguments), agent_turns)
+                    tally.tool_calls.append({**current, "result": result, "status": status,
+                                             "turn": agent_turns})
                     messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
+                    if stopped_by is not None:
+                        # Handed to a person: the turn's later calls are not made.
+                        break
             except SimulatedCrash:
                 # The write reached the service, so the call ran; the model never saw
                 # what it returned.
                 tally.tool_calls.append(
-                    {**current, "result": "", "status": "ran", "crashed": True})
+                    {**current, "result": "", "status": "ran", "crashed": True,
+                     "turn": agent_turns})
                 if checkpoints is None or resume_block is not None:
                     raise
                 messages = resume(str(current["name"]), agent_turns, initial)
@@ -826,7 +981,7 @@ def run_ticket(
 
             def reask(_text: str, corrections: tuple[Correction, ...]) -> str:
                 messages.append({"role": "user", "content": _repair_request(corrections)})
-                turn = tally.call(messages, schemas, unfaulted=True)
+                turn = tally.call(messages, schemas, unfaulted=True, component=REASK_CALL)
                 for i, n in enumerate((turn.tokens_in, turn.tokens_out, turn.cached_in,
                                        turn.cache_write_in)):
                     repair_tokens[i] += n
@@ -844,7 +999,14 @@ def run_ticket(
             validator = StructuredOutput(required=FINAL_FIELDS)
             first_final_passed = validator.check(final_text).passed
             runner = RepairRunner(LADDER, validator)
-            repaired = runner.run(final_text, reask)
+            try:
+                repaired = runner.run(final_text, reask)
+            except BoundExceeded as exc:
+                if exc.bound not in RUN_CEILINGS:
+                    raise
+                refused_call(exc, REASK_CALL, agent_turns)
+                outcome = "stopped"
+                return
             repair_rung = repaired.rung.value
             final = None if repaired.text is None else _parse(repaired.text)
 

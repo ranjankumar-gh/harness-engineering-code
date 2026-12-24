@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from harness.authority import BandTable, Evidence
 from harness.billing import BillingFacts
-from harness.ceilings import RunBudgetConfig
+from harness.ceilings import RunBudgetConfig, require_budget
 from harness.checkpoint import (
     CheckpointSpec,
     EffectLog,
@@ -35,6 +35,8 @@ from harness.components.tooling import Consequence, ToolAdmission
 from harness.components.validation import AmountsGrounded, StructuredOutput
 from harness.gates import GatePolicy
 from harness.merge import MergePolicy, require_reachable
+from harness.repair import RepairLadder
+from harness.resilience import ResiliencePolicy
 from harness.roles import Harness, HarnessRegistry, Recorder
 from harness.state import Proposal, RunContext, RunState, Subject
 from harness.tools import ToolRegistry, require_agreement
@@ -105,7 +107,8 @@ def build_registry(
         BandGate(artifacts.bands, artifacts.tools, artifacts.gates),
         PolicyGate(artifacts.gates),
         BandIntegrity(artifacts.bands, evidence_of),
-        RunCeilings(artifacts.budget, artifacts.gates),
+        RunCeilings(artifacts.budget, artifacts.gates,
+                    exempt=frozenset({artifacts.bands.escape_hatch})),
         ReplayBound(artifacts.checkpoint, effects),
     )
     for component in candidates:
@@ -143,12 +146,20 @@ def build_harness(
     It refuses, too, when the merge policy and the registry do (`StepsUnreachable`, with
     `unreachable_steps`'s report as the message): a step no tool offers, or a tool no
     plan reaches. And it refuses (`RestoreLineUndecided`, Chapter 12) when the checkpoint
-    spec leaves a field of run state without a rule or a write without a replay price.
+    spec leaves a field of run state without a rule or a write without a replay price,
+    and (`BudgetUndecided`, Chapter 13) when the budget config fails one of its four
+    checks against the ladder, the retry policy, the registry and the gate's bands.
     """
     loaded = Artifacts.load() if artifacts is None else artifacts
     require_agreement(loaded.tools, loaded.gates)
     require_reachable(loaded.merge, frozenset(t.name for t in loaded.tools.tools))
     require_restore_line(loaded.checkpoint, RunState, loaded.tools)
+    require_budget(
+        loaded.budget,
+        RepairLadder.load(POLICIES / "repair-ladder.toml"),
+        ResiliencePolicy.load(POLICIES / "resilience.toml"),
+        loaded.tools, loaded.gates, loaded.bands,
+    )
     registry = build_registry(
         loaded,
         (lambda _id: None) if invoice_amount is None else invoice_amount,

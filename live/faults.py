@@ -52,7 +52,10 @@ the system prompt.
   tool call it served. Bare and FULL end the run as an error; only `full+resume`
   resumes it (Chapter 12, `live.resume`).
 - `budget_scale`: multiplies the run ceilings of `policies/run-budget.toml`. The loop
-  applies it when it assembles the harness (`scale_ceilings`); `wrap` ignores it.
+  applies it when it assembles the harness (`scale_ceilings`), after the startup checks
+  have read the file as shipped (Chapter 13), so a squeeze reaches the ceilings the run
+  reserves against and not the checks; `wrap` ignores it. Since Chapter 13 a squeezed
+  ceiling refuses the next unit before it is spent and hands the ticket to a person.
 - `bad_model`: a hostile double from `harness.adversary` stands in for the model, with one
   behaviour per `fault_seed`. A behaviour that names a tool becomes a real tool-call turn
   (so it reaches the gates in the harness variants, and the backend in bare); the

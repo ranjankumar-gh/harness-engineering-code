@@ -14,20 +14,39 @@
 # ------------------------------------------------------------------ prices
 #
 # Data with a date. A price change is a plant change: every cost ceiling below was set
-# against these numbers, and the loader refuses a table with no verified date.
+# against these numbers, and the loader refuses a table with no verified date. This is
+# the one price table: the live record prices its calls from it too (`live/pricing.py`),
+# which is why the cache rates are here. A call shape is priced at the base input rate,
+# because a worst case assumes nothing was cached. Claude Haiku 5.5's rates are for
+# prompts up to 100,000 tokens; above that every rate is five times higher, and its call
+# shape stops at the threshold.
 [prices]
-verified = 2026-09-19
+verified = 2026-12-25
 source = "https://platform.claude.com/docs/en/about-claude/pricing"
 
 [[price]]
 model = "claude-sonnet-5"
 input_per_mtok = "2.00"
 output_per_mtok = "10.00"
+cache_write_5m_per_mtok = "2.50"
+cache_write_1h_per_mtok = "4.00"
+cache_read_per_mtok = "0.20"
 
 [[price]]
 model = "claude-haiku-4-5"
 input_per_mtok = "1.00"
 output_per_mtok = "5.00"
+cache_write_5m_per_mtok = "1.25"
+cache_write_1h_per_mtok = "2.00"
+cache_read_per_mtok = "0.10"
+
+[[price]]
+model = "claude-haiku-5-5"   # the model the live loop calls
+input_per_mtok = "0.10"
+output_per_mtok = "0.50"
+cache_write_5m_per_mtok = "0.125"
+cache_write_1h_per_mtok = "0.20"
+cache_read_per_mtok = "0.01"
 
 # ------------------------------------------------------------- call shapes
 #
@@ -45,6 +64,15 @@ node = "judge"
 model = "claude-haiku-4-5"
 max_tokens_in = 2000      # one invoice and the question about it
 max_tokens_out = 200
+
+# Every model call the live loop makes: the plan choice, each agent turn and each re-ask.
+# They share one adapter, so they share one shape. The live loop reserves this before
+# each call and settles what the provider reports after it.
+[[call]]
+node = "live.model"
+model = "claude-haiku-5-5"
+max_tokens_in = 100000    # the lower price tier ends here; no committed run passed 6,100
+max_tokens_out = 4096     # the adapter's max_tokens
 
 # ------------------------------------------------------------ run ceilings
 
