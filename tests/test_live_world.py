@@ -182,3 +182,14 @@ def test_search_kb_order_is_score_then_id_and_capped_at_three() -> None:
     ids = [h["article_id"] for h in b.search_kb(query="invoice refund credit")]
     assert ids == ["kb_c", "kb_a", "kb_b"]
     assert ids == [h["article_id"] for h in b.search_kb(query="credit REFUND invoice")]
+
+
+def test_the_callable_tools_are_the_registry_s_tools() -> None:
+    """The convenience-wrapper test: a tool callable without a registry row (or a row
+    with nothing to call) fails here, not in production."""
+    from harness.agent import Artifacts
+    from live.world import TOOL_NAMES
+
+    registry = Artifacts.load().tools
+    assert TOOL_NAMES == tuple(t.name for t in registry.tools)
+    assert set(tool_map(BillingBackend(world()))) == {t.name for t in registry.tools}

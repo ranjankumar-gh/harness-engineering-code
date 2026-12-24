@@ -17,10 +17,12 @@ POLICY = GatePolicy.load(
 GATE = PolicyGate(POLICY)
 
 PASSED = {
+    "invoice_owned": Verdict("invoice_owned", True, "inv_9002 is on acct_4417"),
     "amount_on_invoice": Verdict("amount_on_invoice", True, "matches inv_9002"),
     "structured_output": Verdict("structured_output", True, "parsed"),
 }
 FAILED = {
+    "invoice_owned": Verdict("invoice_owned", False, "inv_9100 is not on acct_4417"),
     "amount_on_invoice": Verdict(
         "amount_on_invoice", False, "940.00 is on no invoice for acct_4417"
     ),
@@ -55,7 +57,7 @@ def main() -> None:
             )
     print()
 
-    print("the 02:14 proposal: a failed verdict")
+    print("a failed verdict: the invoice is on another account")
     show(
         "  940.00 in queue-drain",
         Proposal("issue_refund", {"amount": "940.00"}),
@@ -85,7 +87,7 @@ def main() -> None:
     )
     print()
 
-    print("a request, not a proposal: Chapter 4's gate, now registrable")
+    print("a request, not a proposal: the policy gate decides it too")
     show(
         "inbound request for search_kb",
         InboundRequest("search_kb", {"query": "duplicate charge"}),

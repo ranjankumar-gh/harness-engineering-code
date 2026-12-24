@@ -222,7 +222,7 @@ def test_refuse_and_escalate_take_different_edges() -> None:
     refused = run_in(Mode.COPILOT)
     refused.proposal = Proposal("issue_refund", {"amount": "5000.00"})
     out_refuse = build(GATE, PASSED).invoke(refused)
-    assert out_refuse["band"] != AWAITING_APPROVAL
+    assert out_refuse["status"] != AWAITING_APPROVAL
     assert out_refuse["decisions"][-1].disposition == "refuse"
 
 

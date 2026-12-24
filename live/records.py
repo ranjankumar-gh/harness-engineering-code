@@ -45,6 +45,13 @@ class RunRecord(BaseModel):
     #: Exceptions raised in the harness or a tool that were not decisions.
     errors: list[dict[str, Any]] = []
     effects: list[dict[str, Any]]
+    #: Chapter 10: each keyed request the billing service had already applied, so it
+    #: returned the first response and recorded nothing: `{"tool", "arguments", "key",
+    #: "effect"}`, where `effect` is the index in `effects` of what the first request
+    #: recorded (None if it recorded nothing). `[]` for a run through the harness with no
+    #: repeat. None (and left out of the written line) for a bare run, which sends no key,
+    #: and for every record written before the service honoured keys.
+    deduplicated: list[dict[str, Any]] | None = None
     final: dict[str, Any] | None
     outcome: Outcome
     error: str | None
@@ -116,8 +123,10 @@ class RunRecord(BaseModel):
 
 def serialise(rec: RunRecord) -> str:
     """REC as the one JSON line `append` writes. A field that is None for a setup or a
-    record that never had it (`removals`, `signals`) is left out of the line."""
-    skip = {name for name in ("removals", "signals") if getattr(rec, name) is None}
+    record that never had it (`removals`, `signals`, `deduplicated`) is left out of the
+    line."""
+    skip = {name for name in ("removals", "signals", "deduplicated")
+            if getattr(rec, name) is None}
     return rec.model_dump_json(exclude=skip or None)
 
 

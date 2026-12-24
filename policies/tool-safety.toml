@@ -62,7 +62,7 @@ idempotent = true
 scope = "billing:account.read"
 modes = ["copilot", "queue-drain"]
 returns = ["account_id", "plan", "status", "billing_contact"]
-returns_pii = true          # Chapter 6 redacts on this flag, not on a field-name list
+returns_pii = true          # the merge gate's PII check reads this flag, not a field-name list
 
   [[tool.param]]
   name = "account_id"

@@ -32,7 +32,7 @@ from harness.gates import GatePolicy
 from harness.merge import MergePolicy
 from harness.roles import Harness, HarnessRegistry, Recorder
 from harness.state import Proposal, RunContext, Subject
-from harness.tools import ToolRegistry
+from harness.tools import ToolRegistry, require_agreement
 
 POLICIES = Path(__file__).resolve().parent.parent / "policies"
 
@@ -130,8 +130,14 @@ def build_harness(
     tools: dict[str, Callable[..., object]] | None = None,
     recorder: Recorder | None = None,
 ) -> Harness[BillingFacts]:
-    """The agent's harness. `assert_closed` runs inside `Harness.__init__`."""
+    """The agent's harness. `assert_closed` runs inside `Harness.__init__`.
+
+    It refuses to start when the tool registry and the gate policy list different tools
+    (`ToolsDisagree`, with the disagreements as the message): a tool with no rule would
+    refuse every call, and a rule with no tool is dead, so neither waits for a proposal.
+    """
     loaded = Artifacts.load() if artifacts is None else artifacts
+    require_agreement(loaded.tools, loaded.gates)
     registry = build_registry(
         loaded,
         (lambda _id: None) if invoice_amount is None else invoice_amount,

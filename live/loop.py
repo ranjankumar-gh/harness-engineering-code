@@ -28,6 +28,13 @@ a retryable kind is tried again inside `Harness.act` (`live.retry.ReadRetry`), a
 controls have allowed it; a write never is. The `billing_503` fault sits under the retry,
 at the billing service, so the model sees a failed read only when nothing retried it, or
 when the retry gave up.
+
+Chapter 10: in every setup through the harness, each write whose row in the tool registry
+declares an idempotency key is sent with one (the run id, the tool and the canonical
+arguments), and the billing service applies a repeated key once (`live.world`). A bare run
+sends no key. The `lost_write_response` fault sits at the service, under the retry, which
+never retries a write. Before any of it, the run refuses to start when the tool registry
+and the gate policy disagree (`harness.tools.require_agreement`).
 """
 
 from __future__ import annotations
@@ -56,13 +63,14 @@ from harness.repair import RepairLadder
 from harness.roles import Correction, Harness, Recorder
 from harness.signals import SignalLog, SignalRecorder
 from harness.state import Draft, Proposal, RunState, Spend
-from harness.tools import Param, ParamType, ToolRegistry
+from harness.tools import Param, ParamType, ToolRegistry, require_agreement
 from live.budget import BUDGET, charge
 from live.faults import (
     BILLING_READ,
     NO_FAULTS,
     BillingOutage,
     Faults,
+    LostWriteResponse,
     scale_ceilings,
     summarise_limits,
     wrap,
@@ -75,7 +83,7 @@ from live.stream import SCHEMA, as_line
 from live.tickets import Ticket
 from live.variants import Variant, ablate, registry_for
 from live.versions import code_commit, labels_digest, tickets_digest
-from live.world import BillingBackend, tool_map
+from live.world import BillingBackend, keyed_tool_map, tool_map
 
 POLICIES = Path(__file__).resolve().parents[1] / "policies"
 LADDER = RepairLadder.load(POLICIES / "repair-ladder.toml")
@@ -257,15 +265,22 @@ def assemble(
     on disk (the replay's in-memory limit override); RECORDER and CLOCK go to `Harness`.
     AROUND, when given, wraps each tool by name before anything calls it (Chapter 8: the
     billing fault and the retry of reads).
+
+    Through a harness, the keyed writes send their idempotency key (Chapter 10), and the
+    run refuses to start (`ToolsDisagree`) when the registry and the gate policy disagree.
+    Bare sends no key and checks nothing: it has no gate policy to disagree with.
     """
     world = ticket.world
     backend = BillingBackend(world)
-    tools = tool_map(backend)
-    if around is not None:
-        tools = {name: around(name, fn) for name, fn in tools.items()}
     artifacts = scale_ceilings(
         ablate(_ARTIFACTS if base is None else base, variant.omit), faults.budget_scale
     )
+    if not variant.bare:
+        require_agreement(artifacts.tools, artifacts.gates)
+    tools = tool_map(backend) if variant.bare else keyed_tool_map(
+        backend, artifacts.tools, run_id)
+    if around is not None:
+        tools = {name: around(name, fn) for name, fn in tools.items()}
     if variant.bare:
         return Assembly(backend, tools, artifacts, None, None)
 
@@ -521,6 +536,11 @@ def run_ticket(
     # Chapter 8: the billing fault at the service, the retry of reads above it.
     fault_seed = f"{chapter}|{ticket.ticket_id}|{repeat}"
     outage = BillingOutage(faults.billing_503) if faults.billing_503 > 0 else None
+    # Chapter 10: a keyed write's response lost after it took effect, at the service.
+    lost = (
+        LostWriteResponse(faults.lost_write_response, _ARTIFACTS.tools.keyed)
+        if faults.lost_write_response > 0 else None
+    )
     retry = (
         ReadRetry(_ARTIFACTS.tools, fault_seed, recorder,
                   sleep=time.sleep if sleep is None else sleep)
@@ -530,6 +550,8 @@ def run_ticket(
     def around(name: str, fn: Callable[..., object]) -> Callable[..., object]:
         if outage is not None and name == BILLING_READ:
             fn = outage.around(fn)
+        if lost is not None:
+            fn = lost.around(name, fn)
         return fn if retry is None else retry.around(name, fn)
 
     asm = assemble(ticket, variant, faults, run_id, system, header, recorder=recorder,
@@ -564,7 +586,9 @@ def run_ticket(
                 else []
             )
             billing = [] if outage is None else list(outage.applied)
-            rec["applied"] = prompt + list(getattr(agent_model, "applied", [])) + billing
+            writes = [] if lost is None else list(lost.applied)
+            rec["applied"] = (prompt + list(getattr(agent_model, "applied", [])) + billing
+                              + writes)
         return rec
 
     def record() -> RunRecord:
@@ -575,6 +599,11 @@ def run_ticket(
             plan=plan, turns=tally.turns, tool_calls=tally.tool_calls,
             refusals=tally.refusals, errors=tally.errors,
             effects=[{"tool": e.tool, "arguments": dict(e.arguments)} for e in backend.effects],
+            deduplicated=None if variant.bare else [
+                {"tool": d.tool, "arguments": dict(d.arguments), "key": d.key,
+                 "effect": d.effect}
+                for d in backend.deduplicated
+            ],
             final=final, outcome=outcome, error=error, stopped_by=stopped_by,
             repair_rung=repair_rung, repair_calls=repair_calls[0],
             repair_tokens_in=repair_tokens[0], repair_tokens_out=repair_tokens[1],
@@ -599,6 +628,8 @@ def run_ticket(
         nonlocal stopped_by
         if outage is not None:
             outage.position = len(tally.tool_calls)  # the index this call is recorded at
+        if lost is not None:
+            lost.position = len(tally.tool_calls)
         called = call_tool(asm, name, arguments)
         if called.refusal is not None:
             tally.refusals.append(called.refusal)

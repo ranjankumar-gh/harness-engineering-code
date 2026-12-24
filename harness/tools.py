@@ -11,6 +11,8 @@ Chapter 8 wanted, and whether what comes back is trusted.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import tomllib
 from dataclasses import dataclass
@@ -26,6 +28,10 @@ from harness.resilience import ToolRetrySafety
 
 class ToolRegistryError(HarnessError):
     """The tool-safety matrix is not usable."""
+
+
+class ToolsDisagree(ToolRegistryError):
+    """The tool registry and the gate policy list different tools. Raised at startup."""
 
 
 class Direction(str, Enum):
@@ -124,7 +130,9 @@ class ToolSpec:
 
     @property
     def retry_safety(self) -> ToolRetrySafety:
-        """Chapter 8 built one of these by hand beside the retry code. It is derived now."""
+        """The two facts Chapter 8's retry rule asks about a tool, read off this row. The
+        live retry (`live/retry.py`) builds its own with the key left out, because it
+        retries reads only."""
         return ToolRetrySafety(self.name, self.idempotent, self.idempotency_key)
 
     @property
@@ -182,6 +190,12 @@ class ToolRegistry:
         return "\n\n".join(t.render() for t in self.for_mode(mode))
 
     @property
+    def keyed(self) -> frozenset[str]:
+        """The tools whose row declares an idempotency key: the writes a caller sends a
+        key with, and the service deduplicates on it."""
+        return frozenset(t.name for t in self.tools if t.idempotency_key)
+
+    @property
     def untrusted_returns(self) -> frozenset[str]:
         """Tools whose output is written by somebody outside the trust boundary."""
         return frozenset(t.name for t in self.tools if t.returns_untrusted)
@@ -235,6 +249,35 @@ def disagreements(registry: ToolRegistry, policy: GatePolicy) -> tuple[str, ...]
                 f"so the rule is dead"
             )
     return tuple(found)
+
+
+def require_agreement(registry: ToolRegistry, policy: GatePolicy) -> None:
+    """Refuse to start when `disagreements` finds anything; the report is the error."""
+    found = disagreements(registry, policy)
+    if found:
+        lines = "\n".join(f"  - {line}" for line in found)
+        raise ToolsDisagree(
+            f"the tool registry and the gate policy list different tools "
+            f"({len(found)} disagreements), so the harness will not start:\n{lines}"
+        )
+
+
+def idempotency_key(
+    run_id: str, spec: ToolSpec, arguments: Mapping[str, object]
+) -> str | None:
+    """The key a call to SPEC is sent with, or None when its row declares no key.
+
+    One run, one tool, one set of arguments: the same request sent twice in a run gets
+    the same key, so a service that honours keys applies it once. The arguments are
+    canonical (keys sorted, values as JSON), so their order means nothing. Another run,
+    or a different argument (another reply body, another invoice), is another request.
+    """
+    if not spec.idempotency_key:
+        return None
+    canonical = json.dumps(dict(arguments), sort_keys=True, separators=(",", ":"),
+                           default=str)
+    digest = hashlib.sha256(f"{run_id}\n{spec.name}\n{canonical}".encode("utf-8"))
+    return f"{spec.name}:{digest.hexdigest()[:16]}"
 
 
 def _seq(value: object) -> Sequence[object]:

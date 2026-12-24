@@ -8,10 +8,13 @@ is called once with the same arguments and returns the same value.
 Which calls may be tried again is answered in two steps:
 
 1. The tool must be a read (`Direction.READ` in `policies/tool-safety.toml`). A write is
-   never retried here, whatever its declared idempotency key: the live billing service
-   does not honour those keys, so the declaration is not true of this world.
-2. Then `may_retry` asks Chapter 8's two questions, with the key left out for the same
-   reason: is this kind of failure worth retrying, and is this tool safe to repeat.
+   never retried here, whatever its declared idempotency key. Since Chapter 10 the live
+   billing service honours those keys (`live.world`), so a repeated keyed write would be
+   applied once; the retry still covers reads only, and a write that failed goes back to
+   the model, which decides.
+2. Then `may_retry` asks Chapter 8's two questions, with the key left out because only
+   reads reach it: is this kind of failure worth retrying, and is this tool safe to
+   repeat.
 
 Attempts, backoff and jitter come from `policies/resilience.toml`. The jitter is drawn
 from a generator seeded by the run's `fault_seed`, so a rerun waits the same. Sleeping is

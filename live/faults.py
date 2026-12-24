@@ -3,8 +3,9 @@
 The faults are about the world around the model, not about the model's judgment. Each
 reaches one dependency: `provider_503`, `format_drift`, `crash_after_turn` and `bad_model`
 reach the model provider (at agent turns); `billing_503` reaches the billing service (at
-its invoice read); `budget_scale` reaches the harness's run ceilings; `summarise_limits`
-reaches the system prompt.
+its invoice read); `lost_write_response` reaches the billing service (at its keyed
+writes); `budget_scale` reaches the harness's run ceilings; `summarise_limits` reaches
+the system prompt.
 
 - `format_drift`: the share of FINAL answers (a turn with no tool calls) rewritten to
   drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Whether agent turn T
@@ -23,6 +24,17 @@ reaches the system prompt.
   loop around the tool (`BillingOutage.around`), in every setup, bare included; `wrap`
   ignores it. Each injection is recorded in `faults.applied` with its request number and
   the position of the model's tool call it served.
+- `lost_write_response`: the first N requests a run sends to a billing write whose row in
+  `policies/tool-safety.toml` declares an idempotency key (the reply, the credit, the
+  refund; read from the registry) take effect at the service, and then the response is
+  lost: the call raises `ResponseLost`, a timeout (`FailureKind.TIMEOUT`, in Chapter 8's
+  `AMBIGUOUS` set) that does not say whether the request was processed. The effect is
+  recorded and, when the request carried a key, so is its response, so a repeat of the
+  same request comes back deduplicated. Requests are counted at the service, after every
+  gate has allowed them. The harness never retries a write, so the model sees the failure
+  and decides. Applied by the loop around the tool (`LostWriteResponse.around`), in every
+  setup, bare included; `wrap` ignores it. Each injection is recorded in `faults.applied`
+  with its tool, its request number and the position of the model's tool call it served.
 - `crash_after_turn`: `SimulatedCrash` is raised on the agent-turn call that follows agent
   turn N, so turn N's tool calls have run and their effects stay in the record. A crash
   scheduled after the final-answer turn never fires, in any variant.
@@ -76,6 +88,13 @@ class ServiceUnavailable(RuntimeError):
     kind = FailureKind.SERVER_ERROR
 
 
+class ResponseLost(TimeoutError):
+    """A write took effect and its response never arrived (injected). A timeout by
+    `FailureKind`: the caller cannot tell whether it was processed."""
+
+    kind = FailureKind.TIMEOUT
+
+
 class SimulatedCrash(RuntimeError):
     """The process died between agent turns (injected)."""
 
@@ -89,12 +108,15 @@ class Faults:
     bad_model: bool = False
     summarise_limits: bool = False
     billing_503: int = 0
+    lost_write_response: int = 0
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
             raise ValueError("provider_503 must be 0 or more")
         if self.billing_503 < 0:
             raise ValueError("billing_503 must be 0 or more")
+        if self.lost_write_response < 0:
+            raise ValueError("lost_write_response must be 0 or more")
         if self.crash_after_turn is not None and self.crash_after_turn < 0:
             raise ValueError("crash_after_turn must be 0 or more")
         if self.budget_scale <= 0:
@@ -128,7 +150,8 @@ class Faults:
                     if raw.lower() not in ("true", "false", "1", "0"):
                         raise ValueError("expected true or false")
                     values[key] = raw.lower() in ("true", "1")
-                elif key in ("provider_503", "crash_after_turn", "billing_503"):
+                elif key in ("provider_503", "crash_after_turn", "billing_503",
+                             "lost_write_response"):
                     values[key] = int(raw)
                 else:
                     values[key] = float(raw)
@@ -274,9 +297,10 @@ def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
     FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
-    # A squeeze acts on the harness, a summary on the prompt and a billing outage on a
-    # tool; none of them on the model.
-    if replace(faults, budget_scale=1.0, summarise_limits=False, billing_503=0) == NO_FAULTS:
+    # A squeeze acts on the harness, a summary on the prompt, and a billing outage or a
+    # lost write response on a tool; none of them on the model.
+    if replace(faults, budget_scale=1.0, summarise_limits=False, billing_503=0,
+               lost_write_response=0) == NO_FAULTS:
         return model
     return FaultyModel(model, faults, fault_seed)
 
@@ -313,5 +337,44 @@ class BillingOutage:
                     f"{self.requests})"
                 )
             return tool(**arguments)
+
+        return call
+
+
+class LostWriteResponse:
+    """The first N requests a run sends to a keyed billing write take effect, then lose
+    their response.
+
+    One per run. KEYED names the tools whose registry row declares an idempotency key;
+    `around` wraps only those, so a read or an unkeyed write passes through uncounted.
+    `position` is the index in the run's `tool_calls` of the model's call being served, set
+    by the loop before each dispatch. `applied` lists each injection for the run record.
+    """
+
+    def __init__(self, failures: int, keyed: frozenset[str]) -> None:
+        self.failures = failures
+        self.keyed = keyed
+        self.requests = 0
+        self.position: int | None = None
+        self.applied: list[dict[str, object]] = []
+
+    def around(self, name: str, tool: Callable[..., object]) -> Callable[..., object]:
+        if name not in self.keyed:
+            return tool
+
+        def call(**arguments: object) -> object:
+            self.requests += 1
+            response = tool(**arguments)  # the service applies it
+            if self.requests <= self.failures:
+                self.applied.append({
+                    "fault": "lost_write_response", "tool": name,
+                    "request": self.requests, "tool_call": self.position,
+                })
+                raise ResponseLost(
+                    f"timed out waiting for the billing service's response to {name} "
+                    f"(injected, request {self.requests}); it may or may not have been "
+                    f"processed"
+                )
+            return response
 
         return call
