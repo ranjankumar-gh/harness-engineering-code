@@ -419,6 +419,8 @@ def test_committed_records_gain_no_resume_key() -> None:
     for f in record_files([ROOT / "runs"]):
         if "ch06" in f.parts:
             continue                       # replays and the signal stream, not run records
+        if "ch12" in f.parts:
+            continue                       # Chapter 12's own crashed runs carry the key
         newer = f.parent.name in ("ch08", "ch09", "ch10", "ch11")
         for line in f.read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -431,3 +433,20 @@ def test_committed_records_gain_no_resume_key() -> None:
                 assert serialise(rec) == line, f
                 exact += 1
     assert checked > 1000 and exact >= 600
+
+
+def test_chapter12_records_carry_resume_and_round_trip() -> None:
+    """Every committed Chapter 12 run crashed and resumed, so each carries the `resume`
+    block, and each line round-trips byte for byte."""
+    files = [f for f in record_files([ROOT / "runs"]) if "ch12" in f.parts]
+    assert files
+    n = 0
+    for f in files:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = RunRecord.model_validate_json(line)
+            assert rec.resume is not None
+            assert serialise(rec) == line, f
+            n += 1
+    assert n == 120
