@@ -29,7 +29,7 @@ from harness.components.resume import ReplayBound
 from harness.components.tooling import Consequence, ToolAdmission
 from harness.components.validation import AmountsGrounded, StructuredOutput
 from harness.gates import GatePolicy
-from harness.merge import MergePolicy
+from harness.merge import MergePolicy, require_reachable
 from harness.roles import Harness, HarnessRegistry, Recorder
 from harness.state import Proposal, RunContext, Subject
 from harness.tools import ToolRegistry, require_agreement
@@ -135,9 +135,13 @@ def build_harness(
     It refuses to start when the tool registry and the gate policy list different tools
     (`ToolsDisagree`, with the disagreements as the message): a tool with no rule would
     refuse every call, and a rule with no tool is dead, so neither waits for a proposal.
+    It refuses, too, when the merge policy and the registry do (`StepsUnreachable`, with
+    `unreachable_steps`'s report as the message): a step no tool offers, or a tool no
+    plan reaches.
     """
     loaded = Artifacts.load() if artifacts is None else artifacts
     require_agreement(loaded.tools, loaded.gates)
+    require_reachable(loaded.merge, frozenset(t.name for t in loaded.tools.tools))
     registry = build_registry(
         loaded,
         (lambda _id: None) if invoice_amount is None else invoice_amount,

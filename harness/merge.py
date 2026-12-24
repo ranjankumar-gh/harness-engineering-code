@@ -30,6 +30,10 @@ class MergePolicyError(HarnessError):
     """The merge policy file is not usable."""
 
 
+class StepsUnreachable(MergePolicyError):
+    """The merge policy and the tool registry list different tools. Raised at startup."""
+
+
 class LatePlan(HarnessError):
     """A plan was chosen after untrusted text was already in the window.
 
@@ -201,6 +205,22 @@ def unreachable_steps(policy: MergePolicy, offered: frozenset[str]) -> tuple[str
     for tool in sorted(offered - policy.planned_tools):
         found.append(f"{tool} is offered and reachable from no workflow, so it is unplanned")
     return tuple(found)
+
+
+def require_reachable(policy: MergePolicy, offered: frozenset[str]) -> None:
+    """Refuse to start when `unreachable_steps` finds anything; the report is the error.
+
+    Chapter 10's `require_agreement` refuses when the registry and the gate policy
+    disagree. This is its neighbour for the third file: a step no tool offers is a plan
+    that fails at that step every time, and a tool no plan reaches is refused every time.
+    """
+    found = unreachable_steps(policy, offered)
+    if found:
+        lines = "\n".join(f"  - {line}" for line in found)
+        raise StepsUnreachable(
+            f"the merge policy and the tool registry list different tools "
+            f"({len(found)} unreachable), so the harness will not start:\n{lines}"
+        )
 
 
 def _origin(name: str, path: str | Path) -> Origin:

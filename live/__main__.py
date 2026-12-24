@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans`.
 
     run   --chapter chNN|kit --variant {full|full+intake|bare|without-<control>} --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
@@ -65,6 +65,12 @@
           run re-scored by its label); then the tool census (calls by status, admission
           refusals by kind, text over its advertised limit, undeclared arguments,
           repeated writes). No model call.
+    plans PATHS... [--no-replay]
+          Chapter 11 (live/plans.py): the plan check in the records. Plan choice per
+          ticket; the merge gate's decisions by ground and tool; the money proposals it
+          stopped; the runs whose frozen plan lacks a tool the label needs; and, derived,
+          each run's first plan-check refusal replayed offline with the gate removed
+          (`--no-replay` skips that part). No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -476,6 +482,10 @@ def parser() -> argparse.ArgumentParser:
     rt.add_argument("paths", type=Path, nargs="+")
     ky = sub.add_parser("keys")
     ky.add_argument("paths", type=Path, nargs="+")
+    pn = sub.add_parser("plans")
+    pn.add_argument("paths", type=Path, nargs="+")
+    pn.add_argument("--no-replay", action="store_true",
+                    help="skip the derived replay of each run's first plan-check refusal")
     return ap
 
 
@@ -644,6 +654,16 @@ def _keys(a: argparse.Namespace) -> int:
     return 0
 
 
+def _plans(a: argparse.Namespace) -> int:
+    from live.plans import derived_replay, plans_census, report
+    from live.replay import load_records
+
+    records = load_records(a.paths)
+    replayed = None if a.no_replay else derived_replay(records)
+    print(report(plans_census(records), replayed), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -657,7 +677,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = {"run": _run, "price": _price, "noise": _noise, "score": _score,
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
-                "retries": _retries, "keys": _keys}
+                "retries": _retries, "keys": _keys, "plans": _plans}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
