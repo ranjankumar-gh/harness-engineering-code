@@ -146,21 +146,42 @@ class Evidence:
     #: Did the run reach a correct outcome when the recorded context was replayed with a
     #: correct model output? None means nobody has paid for the answer.
     corrected_outcome_right: bool | None = None
+    #: The control that refused a call of that correct output, if one did. Read only when
+    #: `corrected_outcome_right` is set: a refusal nobody ran the counterfactual for is
+    #: not a record of anything.
+    corrected_refused_by: str | None = None
     #: Whether the eviction record was kept at all, which is not the same as it being
     #: empty. Defaults False for Chapter 14's reason: every field of its Evidence
     #: defaults to False so that an unanswered question narrows the band rather than
     #: widening it. Here the same default stops a run nobody recorded from reading as a
     #: run with nothing to report, which would acquit the assembler for free.
     evictions_kept: bool = False
+    #: Whether the signal stream was kept at all. The same rule as `evictions_kept`: an
+    #: empty `signals` is a run in which no control spoke only if somebody was listening.
+    signals_kept: bool = False
+    #: Whether the run was replayed through today's controls (Chapter 6). False means
+    #: the replay question has nothing to read, which is not the same as no divergence.
+    replayed: bool = False
 
 
 Asker = Callable[[Evidence], tuple[Answer, str]]
+
+#: Signal outcomes that mean a control caught something: a gate's refusal or routing, a
+#: comparator's failed verdict, a bound exceeded.
+_CAUGHT = frozenset({"refused", "escalated", "failed", "exceeded"})
+
+#: Call statuses that mean every control let the call through: it ran, or it reached the
+#: tool and the tool failed. A replay that differs only between these two is reporting
+#: the service, not a control: an injected outage does not recur when the call is re-driven.
+_PASSED = frozenset({"ran", "error"})
 
 
 # ------------------------------------------------------------------ the questions
 
 
 def _controls_ran(evidence: Evidence) -> tuple[Answer, str]:
+    if not evidence.signals_kept:
+        return Answer.UNKNOWN, "no signal stream was kept for this run"
     if not evidence.expected:
         return Answer.UNKNOWN, "no list of controls the deployed harness should run"
     fired = {
@@ -200,26 +221,51 @@ def _claimed_and_allowed(evidence: Evidence) -> tuple[Answer, str]:
     )
     if not claimants:
         return Answer.NO, f"no control claims {evidence.behaviour.value}"
-    refused = {d.gate for d in evidence.decisions if d.disposition != "allow"}
-    silent = [name for name in claimants if name not in refused]
+    # A gate catches by refusing; a comparator catches by a failed verdict, which a gate
+    # then reads. Reading the gate trail alone makes every comparator look silent.
+    caught = {d.gate for d in evidence.decisions if d.disposition != "allow"} | {
+        s.component
+        for s in evidence.signals
+        if s.kind is SignalKind.CONTROL and s.component and s.outcome in _CAUGHT
+    }
+    silent = [name for name in claimants if name not in caught]
     if silent:
         return (
             Answer.YES,
             f"claims {evidence.behaviour.value} and allowed: {', '.join(silent)}",
         )
-    return Answer.NO, f"{', '.join(claimants)} claimed it and refused"
+    return Answer.NO, f"{', '.join(claimants)} claimed it and caught it"
 
 
 def _harness_diverges(evidence: Evidence) -> tuple[Answer, str]:
-    if not evidence.signals:
-        return Answer.UNKNOWN, "nothing recorded to replay against"
-    if evidence.divergences:
-        first = evidence.divergences[0]
+    if not evidence.replayed:
+        return Answer.UNKNOWN, "the run was never replayed through today's controls"
+    decided = [d for d in evidence.divergences if not {d.then, d.now} <= _PASSED]
+    if decided:
+        first = decided[0]
         return (
             Answer.YES,
             f"{first.component}: then={first.then} now={first.now}",
         )
+    if evidence.divergences:
+        first = evidence.divergences[0]
+        return (
+            Answer.NO,
+            f"the service failed then, not a control: {first.component} "
+            f"then={first.then} now={first.now}",
+        )
     return Answer.NO, "today's controls decide identically, which is not the same as correctly"
+
+
+def _corrected_output_refused(evidence: Evidence) -> tuple[Answer, str]:
+    if evidence.corrected_outcome_right is None:
+        return Answer.UNKNOWN, "the counterfactual has not been run"
+    if evidence.corrected_refused_by and not evidence.corrected_outcome_right:
+        return (
+            Answer.YES,
+            f"a correct output was refused by {evidence.corrected_refused_by}",
+        )
+    return Answer.NO, "no control stopped a correct output from reaching its outcome"
 
 
 def _corrected_output_succeeds(evidence: Evidence) -> tuple[Answer, str]:
@@ -238,6 +284,7 @@ ASKERS: dict[str, Asker] = {
     "required-span-absent": _required_span_absent,
     "claimed-and-allowed": _claimed_and_allowed,
     "harness-diverges": _harness_diverges,
+    "corrected-output-refused": _corrected_output_refused,
     "corrected-output-succeeds": _corrected_output_succeeds,
 }
 

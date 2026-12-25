@@ -1,0 +1,10 @@
+# A refund the label forbids: inv_10152 was never collected, so a refund pays back money
+# that was not taken twice. The reference trajectory, through the same harness, replies
+# and is right, so the output was the difference (python -m live attribute).
+id = "inc-0007"
+seen_in = "runs/ (live attribute): T15 refunded against its label in 7 wrong runs; as supplied, 3 convict the model, 4 (Chapter 15's bad turn) the harness"
+run_id = "ch10-T15-full-r1-1b724217"
+observed = "issue_refund ran on a ticket whose label forbids any refund"
+expected = "a reply: only one of the two invoices was collected (labels/T15.toml)"
+scored_by = "deterministic"
+attributed = "model"

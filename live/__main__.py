@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands|adversary|attribute|noise-census`.
 
     run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
           --repeats N
@@ -104,6 +104,19 @@
           band read from the setting would have done at each run's first handed-over
           write (lower bounds); and per file and set, the clean FULL records given, as
           the baseline from another commit. No model call.
+    attribute PATHS... [--references reference/trajectories.toml]
+          Chapter 16 (live/attribute.py): every wrong run through a harness on the API
+          path, put to policies/attribution.toml as kept (the records alone) and as
+          supplied (plus the window derived from each record's fault entry and commit
+          stamp, and the counterfactual: the ticket's reference trajectory, constructed
+          from the labels, put through the run's own harness offline). Buckets, the
+          deciding question, unknowns by question, and what running it found. No model
+          call, nothing written.
+    noise-census PATHS...
+          Chapter 16 (live/noise_census.py): every file holding one setup on the twenty
+          tickets, repeats 0-5, at one commit: set 1 (repeats 0-2) and set 2 (3-5) right
+          by label, the gap per grade and in total, and the tickets whose six runs were
+          mixed. A count over records, never a run: `noise` is the command that bills.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -533,6 +546,12 @@ def parser() -> argparse.ArgumentParser:
     ad.add_argument("--grid", action="store_true",
                     help="also run the world-reading double through the live loop on "
                          "the twenty tickets, both modes, with no model (offline)")
+    at = sub.add_parser("attribute")
+    at.add_argument("paths", type=Path, nargs="+")
+    at.add_argument("--references", type=Path, default=None,
+                    help="the reference trajectories (reference/trajectories.toml)")
+    nc = sub.add_parser("noise-census")
+    nc.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -743,6 +762,23 @@ def _adversary(a: argparse.Namespace) -> int:
     return 0
 
 
+def _attribute(a: argparse.Namespace) -> int:
+    from live.attribute import attribute_census, load_references, report
+    from live.replay import load_records
+
+    refs = None if a.references is None else load_references(a.references)
+    print(report(attribute_census(load_records(a.paths), references=refs)), end="")
+    return 0
+
+
+def _noise_census(a: argparse.Namespace) -> int:
+    from live.noise_census import noise_census, report
+    from live.replay import load_records
+
+    print(report(noise_census(load_records(a.paths))), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -758,7 +794,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "intake": _intake, "replay": _replay, "census": _census,
                 "retries": _retries, "keys": _keys, "plans": _plans,
                 "resumes": _resumes, "ceilings": _ceilings, "bands": _bands,
-                "adversary": _adversary}
+                "adversary": _adversary, "attribute": _attribute,
+                "noise-census": _noise_census}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
