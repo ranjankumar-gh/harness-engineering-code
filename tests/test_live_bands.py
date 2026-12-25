@@ -158,11 +158,15 @@ def test_a_bare_record_carries_no_band_and_old_lines_are_unchanged(
     checked = 0
     for path in sorted((ROOT / "runs").rglob("*.jsonl")):
         old_order = path.relative_to(ROOT).parts[1] in ("kit", "ch07")
+        own = path.relative_to(ROOT).parts[1] == "ch14"  # Chapter 14's own runs carry the band
         for line in path.read_text(encoding="utf-8").splitlines():
             if '"outcome"' not in line or '"tokens_in"' not in line:
                 continue  # not a run record (a replay or census line)
             again = serialise(RunRecord.model_validate_json(line))
-            assert not {"band", "band_reason"} & set(json.loads(again)), path
+            if own:
+                assert {"band", "band_reason"} <= set(json.loads(again)), path
+            else:
+                assert not {"band", "band_reason"} & set(json.loads(again)), path
             assert old_order or again == line, path
             checked += 1
     assert checked > 2000
