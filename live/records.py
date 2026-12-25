@@ -135,14 +135,23 @@ class RunRecord(BaseModel):
     #: and `effects`, and the hand-off's index in `effects`. None (and left out of the
     #: written line) for every run no ceiling stopped, so no other record gains the field.
     stop: dict[str, Any] | None = None
+    #: Chapter 14: the band the run was resolved to at admission (`Band` value), and the
+    #: resolver's sentence saying why. None (and left out of the written line) for a bare
+    #: run and for every record written before the band was recorded.
+    band: str | None = None
+    band_reason: str | None = None
+
+
+#: Fields left out of the written line when None, so a record that never had one is
+#: written exactly as it always was.
+OMIT_WHEN_NONE = ("removals", "signals", "deduplicated", "resume", "stop", "band",
+                  "band_reason")
 
 
 def serialise(rec: RunRecord) -> str:
     """REC as the one JSON line `append` writes. A field that is None for a setup or a
-    record that never had it (`removals`, `signals`, `deduplicated`, `resume`, `stop`)
-    is left out of the line."""
-    skip = {name for name in ("removals", "signals", "deduplicated", "resume", "stop")
-            if getattr(rec, name) is None}
+    record that never had it (`OMIT_WHEN_NONE`) is left out of the line."""
+    skip = {name for name in OMIT_WHEN_NONE if getattr(rec, name) is None}
     return rec.model_dump_json(exclude=skip or None)
 
 

@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands`.
 
     run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
           --repeats N
@@ -10,8 +10,8 @@
           is the full harness with every amount band removed from its policy gate, the
           rules and required checks kept (Chapter 9, live/variants.py). The faults are
           provider_503, crash_after_turn, budget_scale, format_drift, bad_model,
-          summarise_limits, billing_503, lost_write_response and crash_after_write
-          (live/faults.py). `full+resume` is the full harness that, when the process
+          summarise_limits, billing_503, lost_write_response, crash_after_write and
+          config_merge (live/faults.py). `full+resume` is the full harness that, when the process
           crashes, resumes from its last saved turn under the checkpoint spec (Chapter 12,
           live/resume.py); every other setup ends a crashed run as an error. A set
           is three repeats of every ticket: repeats 0-2 are set 1, 3-5 set 2. Every run
@@ -94,6 +94,16 @@
           pre-Chapter-13 receipt would have left them, labelled derived; and per set, the
           unsqueezed FULL records given, as the baseline from another commit. No model
           call.
+    bands PATHS...
+          Chapter 14 (live/bands.py): per set, for the records run with config_merge:
+          runs by band (daytime and overnight arrivals apart), the band gate's refusals
+          and escalations by tool, unreviewed refunds by arrival and amount (at or below
+          50.00 and above), money that reached the world with nobody on shift, overnight
+          runs that reached a person, right by label with the daytime tickets as the
+          control; then, derived by replay with the probe that read the mode, what the
+          band read from the setting would have done at each run's first handed-over
+          write (lower bounds); and per file and set, the clean FULL records given, as
+          the baseline from another commit. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -516,6 +526,8 @@ def parser() -> argparse.ArgumentParser:
     rs.add_argument("paths", type=Path, nargs="+")
     cg = sub.add_parser("ceilings")
     cg.add_argument("paths", type=Path, nargs="+")
+    bd = sub.add_parser("bands")
+    bd.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -710,6 +722,14 @@ def _ceilings(a: argparse.Namespace) -> int:
     return 0
 
 
+def _bands(a: argparse.Namespace) -> int:
+    from live.bands import report
+    from live.replay import load_records
+
+    print(report(load_records(a.paths)), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -724,7 +744,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
                 "retries": _retries, "keys": _keys, "plans": _plans,
-                "resumes": _resumes, "ceilings": _ceilings}
+                "resumes": _resumes, "ceilings": _ceilings, "bands": _bands}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

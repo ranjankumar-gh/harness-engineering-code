@@ -98,6 +98,7 @@ def a_run(
         "acct_7730",
         invoices=(Invoice("inv_9002", Decimal("40.00")),),
         refunded_today=refunded_today,
+        reviewer_on_shift=mode is Mode.COPILOT,  # Chapter 14: the scenario's rota
     )
     context = (
         Context()

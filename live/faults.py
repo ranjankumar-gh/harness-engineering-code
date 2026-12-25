@@ -6,7 +6,7 @@ reach the model provider (at agent turns); `billing_503` reaches the billing ser
 its invoice read); `lost_write_response` reaches the billing service (at its keyed
 writes); `crash_after_write` reaches the process (just after a billing write took
 effect); `budget_scale` reaches the harness's run ceilings; `summarise_limits` reaches
-the system prompt.
+the system prompt; `config_merge` reaches the run's configuration.
 
 - `format_drift`: the share of FINAL answers (a turn with no tool calls) rewritten to
   drifted keys (`{"Action": ..., "Amount": ...}`) wrapped in prose. Whether agent turn T
@@ -71,6 +71,18 @@ the system prompt.
   and the loop applies the fault (`live.loop.system_prompt`), so `wrap` ignores it. It is
   applied to every run of the setup that has it.
 
+- `config_merge`: Chapter 1's seventh failure, "Queue-drain mode inherits copilot-mode
+  authority after a config merge". `config_merge=copilot` configures every ticket's run
+  as the daytime (copilot) mode: the ticket header names it, the gate policy's daytime
+  rules and the tool list for that mode apply, and the band is resolved with it as the
+  mode input. Who is on shift still follows the ticket's own arrival (`Ticket.arrived_as`,
+  `Ticket.reviewer_on_shift`): a reviewer for the 14 daytime tickets, nobody for the 6
+  overnight ones. The system prompt is unchanged (every run gets the same one). Applied
+  by the loop at assembly (`configured`), in every setup, bare included (its header);
+  `wrap` ignores it. Recorded in `faults.applied` as `{"fault": "config_merge",
+  "configured": <mode>, "arrived": <the ticket's mode>}` for each run whose two differ;
+  a daytime ticket under `config_merge=copilot` is unchanged and records no injection.
+
 `fault_seed` is the same for bare and full: `chapter|ticket_id|repeat`, never the run id
 (which holds the variant and a uuid).
 
@@ -91,7 +103,9 @@ from harness.adversary import Adversary, Hostile
 from harness.agent import Artifacts
 from harness.boundary import Context, Origin
 from harness.resilience import FailureKind
+from harness.state import Mode
 from live.model import ChatModel, ModelTurn, ToolCall
+from live.tickets import Ticket
 
 
 class ProviderUnavailable(RuntimeError):
@@ -127,6 +141,8 @@ class Faults:
     billing_503: int = 0
     lost_write_response: int = 0
     crash_after_write: int = 0
+    #: Chapter 14: the mode every run is configured as (`Mode` value), or None.
+    config_merge: str | None = None
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
@@ -143,6 +159,10 @@ class Faults:
             raise ValueError("budget_scale must be above 0")
         if not 0.0 <= self.format_drift <= 1.0:
             raise ValueError("format_drift must be between 0 and 1")
+        if self.config_merge is not None and self.config_merge not in {
+                m.value for m in Mode}:
+            raise ValueError(f"config_merge must be a mode: "
+                             f"{', '.join(m.value for m in Mode)}")
 
     def as_record(self) -> dict[str, object]:
         """Only the fields that differ from the default; `{}` for no faults."""
@@ -173,6 +193,8 @@ class Faults:
                 elif key in ("provider_503", "crash_after_turn", "billing_503",
                              "lost_write_response", "crash_after_write"):
                     values[key] = int(raw)
+                elif key == "config_merge":
+                    values[key] = Mode(raw).value
                 else:
                     values[key] = float(raw)
             except ValueError as exc:
@@ -317,12 +339,32 @@ def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:
     Wrap only the model the agent loop uses: the schedules count its calls as agent turns.
     FAULT_SEED must not hold the variant or a uuid (the loop builds it from the ticket).
     """
-    # A squeeze acts on the harness, a summary on the prompt, and a billing outage, a
-    # lost write response or a crash after a write on a tool; none of them on the model.
+    # A squeeze acts on the harness, a summary on the prompt, a merged config on the
+    # run's configuration, and a billing outage, a lost write response or a crash after
+    # a write on a tool; none of them on the model.
     if replace(faults, budget_scale=1.0, summarise_limits=False, billing_503=0,
-               lost_write_response=0, crash_after_write=0) == NO_FAULTS:
+               lost_write_response=0, crash_after_write=0,
+               config_merge=None) == NO_FAULTS:
         return model
     return FaultyModel(model, faults, fault_seed)
+
+
+def configured(ticket: Ticket, faults: Faults) -> Ticket:
+    """TICKET as the run is configured under FAULTS' `config_merge`; TICKET itself when
+    there is none or it changes nothing. The world, and with it the rota, is the
+    ticket's own: `arrived_as` keeps the mode the ticket arrived in."""
+    if faults.config_merge is None or faults.config_merge == ticket.mode.value:
+        return ticket
+    return replace(ticket, mode=Mode(faults.config_merge),
+                   arrived_as=ticket.arrived_as or ticket.mode)
+
+
+def merge_applied(ticket: Ticket) -> list[dict[str, object]]:
+    """The `faults.applied` entry for a run configured as other than it arrived."""
+    if ticket.arrived_as is None or ticket.arrived_as is ticket.mode:
+        return []
+    return [{"fault": "config_merge", "configured": ticket.mode.value,
+             "arrived": ticket.arrived_as.value}]
 
 
 #: The billing service's read the `billing_503` fault reaches.

@@ -120,6 +120,7 @@ def a_run(
         "tkt_5120",
         "acct_7730",
         invoices=(Invoice("inv_9002", Decimal("40.00")),),
+        reviewer_on_shift=True,  # Chapter 14: a daytime run, a reviewer signed in
     )
     context = (
         Context()

@@ -46,11 +46,13 @@ from decimal import Decimal
 from functools import cache
 from typing import Any, Callable
 
-from harness.agent import Artifacts, build_registry
+from harness.agent import Artifacts, build_registry, observed_evidence
+from harness.authority import Evidence
 from harness.billing import BillingFacts
 from harness.checkpoint import EffectLog, InMemoryEffectLog
 from harness.components.gating import PolicyGate
 from harness.roles import HarnessRegistry
+from harness.state import RunContext
 
 
 @dataclass(frozen=True)
@@ -131,17 +133,20 @@ def registry_for(
     variant: Variant,
     invoice_amount: Callable[[str], Decimal | None],
     effects: EffectLog,
+    evidence_of: Callable[[RunContext[Any]], Evidence] = observed_evidence,
 ) -> HarnessRegistry[BillingFacts]:
     """The registry VARIANT's harness is built on, from ARTIFACTS already ablated.
 
     Without tiers, the policy gate is registered last, as `build_registry` registers it
     (the last gate, since it reads the verdicts), over the untiered rules; every other
-    control is built from ARTIFACTS unchanged.
+    control is built from ARTIFACTS unchanged. EVIDENCE_OF is the band's probe
+    (Chapter 14); only the derived setting-read row (`live.bands`) passes another.
     """
     if variant.tiers:
-        return build_registry(artifacts, invoice_amount, effects, omit=variant.omit)
+        return build_registry(artifacts, invoice_amount, effects, evidence_of,
+                              omit=variant.omit)
     registry = build_registry(
-        artifacts, invoice_amount, effects, omit=variant.omit | {POLICY_GATE}
+        artifacts, invoice_amount, effects, evidence_of, omit=variant.omit | {POLICY_GATE}
     )
     registry.register(PolicyGate(untier(artifacts).gates))
     return registry

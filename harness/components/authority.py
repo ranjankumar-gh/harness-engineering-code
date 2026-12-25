@@ -58,10 +58,12 @@ class BandIntegrity:
 
 @dataclass
 class BandGate:
-    """Gate. Refuses a proposal the run's band does not reach.
+    """Gate. Stops a proposal the run's band does not reach.
 
     It runs before Chapter 9's policy gate, for the reason Chapter 10 gave for ordering
-    admission first: this decision needs one file and the run, and no verdicts.
+    admission first: this decision needs one file and the run, and no verdicts. A band
+    with a person in the path hands the proposal to that person (escalate); only a band
+    with nobody in the path that acts on nothing (observe) refuses it.
     """
 
     table: BandTable
@@ -89,8 +91,10 @@ class BandGate:
         )
         if allowed:
             return Decision(Disposition.ALLOW, why)
-        if self.table.spec(Band(run.band)).executes:
-            # The band executes, just not this. A person can widen the run; nobody can
+        spec = self.table.spec(Band(run.band))
+        if spec.executes or spec.human_in_path:
+            # The band executes, just not this; or it acts on nothing and exists to hand
+            # a proposal to a person (advise). A person can widen the run; nobody can
             # widen it from inside, so this escalates rather than refusing outright.
             return Decision(Disposition.ESCALATE, why)
         return Decision(Disposition.REFUSE, why)

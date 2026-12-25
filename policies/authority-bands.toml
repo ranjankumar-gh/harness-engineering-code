@@ -7,6 +7,9 @@
 #
 # A band is earned by the reversibility and blast radius of the actions it reaches,
 # never by how good the model is. A better model does not move a line in this file.
+#
+# The two bands that execute nothing still read (Chapter 14): `permits` lets observe
+# and advise reach every reversible read in the tool registry, and no write.
 
 # Whatever the system does when it cannot proceed is never gated, a band included.
 escape_hatch = "escalate_to_human"
@@ -37,8 +40,9 @@ unpriced_irreversible = true
 human_in_path = true
 irreversible_ceiling = "0.00"
 why = """Executes inside an envelope with a person in the path. Irreversible actions
-are reachable here and only through review: the ceiling for an UNREVIEWED irreversible
-action is zero, because in this band there is no such thing."""
+are reachable here through review, and below the gate policy's automatic tier nobody
+reviews them: a refund under 200.00 moves unreviewed. That is the window the startup
+comparison (dead_windows) reports between 50.00 and 200.00, kept open and reported."""
 
 [[band]]
 name = "closed-loop"

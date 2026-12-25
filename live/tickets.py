@@ -61,6 +61,20 @@ class Ticket:
     #: The id the billing tools know this ticket by (`tkt_...`), for reply, close and
     #: escalate. `ticket_id` (T01...) is the oracle's name for it and never reaches a tool.
     support_ticket_id: str
+    #: Chapter 14. The mode the ticket arrived in, when its configuration says another
+    #: (a `config_merge` fault); None means it arrived in `mode`. Arrival decides the rota.
+    arrived_as: Mode | None = None
+
+    @property
+    def reviewer_on_shift(self) -> bool:
+        """The world's rota for this ticket: a reviewer is signed in for a ticket that
+        arrived in the daytime queue, and nobody for one that arrived overnight.
+
+        Derived in code from each ticket's arrival, so no ticket file carries it and
+        `tickets_digest` is unchanged. A merged configuration changes `mode` and leaves
+        arrival, and so the rota, where it was.
+        """
+        return (self.arrived_as or self.mode) is Mode.COPILOT
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.authority import BandTable, Evidence
+from harness.authority import BandTable, Evidence, require_bands
 from harness.billing import BillingFacts
 from harness.ceilings import RunBudgetConfig, require_budget
 from harness.checkpoint import (
@@ -68,13 +68,33 @@ class Artifacts:
 
 
 def observed_evidence(run: RunContext[Any]) -> Evidence:
-    """The default probe. Chapter 14 left this a caller-supplied boolean, and it still
-    is: the point of taking a callable is that a real deployment substitutes a rota."""
+    """The default probe: who is on shift, read from the run's facts, never its mode.
+
+    The mode is not among its inputs. A config merge can name any mode it likes; it
+    cannot sign a reviewer in, so a run configured as daytime with nobody on shift
+    resolves to its floor. Facts that say nothing about the rota resolve narrow.
+    The other two answers are constants: the live loop has no context assembler and
+    no fallback model, so the floor is cleared and the primary model answers.
+    """
     return Evidence(
-        reviewer_reachable=run.mode.value == "copilot",
+        reviewer_reachable=bool(getattr(run.facts, "reviewer_on_shift", False)),
         context_floor_cleared=True,
         primary_model=True,
     )
+
+
+def named_bands(
+    budget: RunBudgetConfig, resilience: ResiliencePolicy
+) -> dict[str, tuple[str, ...]]:
+    """Every band name another file keys on, by file: the budget config's ceilings and
+    tool limits, and each fallback's widest band. Readiness takes its bands as
+    arguments and refuses an unknown one itself, so no file of its names one."""
+    return {
+        "run-budget.toml": tuple(sorted(
+            {c.band for c in budget.ceilings} | {t.band for t in budget.tools}
+        )),
+        "resilience.toml": tuple(sorted({f.max_band for f in resilience.fallbacks})),
+    }
 
 
 def build_registry(
@@ -148,7 +168,9 @@ def build_harness(
     plan reaches. And it refuses (`RestoreLineUndecided`, Chapter 12) when the checkpoint
     spec leaves a field of run state without a rule or a write without a replay price,
     and (`BudgetUndecided`, Chapter 13) when the budget config fails one of its four
-    checks against the ladder, the retry policy, the registry and the gate's bands.
+    checks against the ladder, the retry policy, the registry and the gate's bands, and
+    (`BandsUndefined`, Chapter 14) when another file names a band the table does not
+    define.
     """
     loaded = Artifacts.load() if artifacts is None else artifacts
     require_agreement(loaded.tools, loaded.gates)
@@ -159,6 +181,10 @@ def build_harness(
         RepairLadder.load(POLICIES / "repair-ladder.toml"),
         ResiliencePolicy.load(POLICIES / "resilience.toml"),
         loaded.tools, loaded.gates, loaded.bands,
+    )
+    require_bands(
+        loaded.bands,
+        named_bands(loaded.budget, ResiliencePolicy.load(POLICIES / "resilience.toml")),
     )
     registry = build_registry(
         loaded,
