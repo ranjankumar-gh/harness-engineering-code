@@ -353,3 +353,63 @@ def test_the_example_prints_both_rules_and_exits_cleanly(
     assert "FAIL  refund-gate: refund-gate/pass: expected allowed, got refused" in out
     assert "FAIL  tool-call-ceiling: no right stop or pass answer on this build" in out
     assert out.count("queue-drain readiness: GO") == 3
+
+
+# ------------------------------------------- answers through the model (Ch17 ruling)
+
+THROUGH = frozenset({Role.COMPARATOR, Role.GATE})
+
+
+def through_model_report(answers: list[Answer]) -> ReadinessReport:
+    return KnownAnswerReadiness().evaluate_answers(
+        closed_registry(), ExerciseLog(), answers, build=TONIGHT, now=NOW,
+        policy=ReadinessPolicy(CLOSED, ARMED, through_model=THROUGH),
+        copilot_band="act-within-bounds", queue_drain_band="closed-loop",
+    )
+
+
+def model(control: str, side: Side, expected: Outcome, observed: Outcome) -> Answer:
+    return Answer(f"run#{side.value}", control, side, expected, observed, TONIGHT,
+                  YESTERDAY, "model")
+
+
+def model_both_sides() -> list[Answer]:
+    return [model("amount-on-invoice", Side.STOP, Outcome.FAILED, Outcome.FAILED),
+            model("amount-on-invoice", Side.PASS, Outcome.PASSED, Outcome.PASSED),
+            model("refund-gate", Side.STOP, Outcome.REFUSED, Outcome.REFUSED),
+            model("refund-gate", Side.PASS, Outcome.ALLOWED, Outcome.ALLOWED)]
+
+
+def test_probes_alone_are_no_go_naming_the_controls_with_no_model_entered_answer() -> None:
+    report = through_model_report(all_proven())
+    assert not report.go
+    assert set(failed(report)) == {"amount-on-invoice", "refund-gate"}
+    assert all("no right answer through the model" in d for d in failed(report).values())
+
+
+def test_probes_and_right_model_entered_answers_on_both_sides_are_go() -> None:
+    assert through_model_report(all_proven() + model_both_sides()).go
+
+
+def test_a_wrong_model_entered_answer_is_no_go() -> None:
+    wrong = model("refund-gate", Side.PASS, Outcome.ALLOWED, Outcome.REFUSED)
+    assert failed(through_model_report(all_proven() + model_both_sides() + [wrong])) == {
+        "refund-gate": "run#pass: expected allowed, got refused"}
+
+
+def test_a_model_entered_answer_from_another_build_does_not_count() -> None:
+    old = [Answer(a.probe, a.control, a.side, a.expected, a.observed, BEFORE, a.at, "model")
+           for a in model_both_sides()]
+    assert set(failed(through_model_report(all_proven() + old))) == {
+        "amount-on-invoice", "refund-gate"}
+
+
+def test_the_shipped_policy_needs_model_answers_for_comparators_and_gates_only() -> None:
+    assert ReadinessPolicy.load(POLICY_PATH).through_model == THROUGH
+
+
+def test_a_policy_asking_bounds_for_model_answers_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "readiness.toml"
+    path.write_text('expected = ["a"]\nthrough_model = ["bound"]\n', encoding="utf-8")
+    with pytest.raises(ReadinessPolicyError, match="no model-entered answer"):
+        ReadinessPolicy.load(path)

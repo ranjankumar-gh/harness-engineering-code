@@ -487,6 +487,9 @@ def report(c: Census) -> str:
         f"declared stop paths: {len(c.policy.stop_paths)} names (none is built in this "
         "repository)",
         f"current build: {c.current_build}",
+        "need a right answer through the model on the current build: "
+        + (", ".join(n for n, r in roles.items() if r in c.policy.through_model
+                     and n not in c.policy.cannot_fire) or "none"),
         "",
         "per file: first rule (proven of the controls; verdict), tightened on the file's "
         "own build (proven; verdict), commit",

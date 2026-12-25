@@ -23,6 +23,14 @@ expected = [
 # process cannot prove it survives a wedged harness, which is the only thing a stop is for.
 stop_paths = ["anomaly-detector", "override-flag", "credential-interceptor", "watchdog"]
 
+# Roles whose controls need at least one right answer entered through the model on the
+# current build (a `run --probe` record, or any stamped live run, judged by its label), on
+# top of the probes below the model: only that path shows what the model now sends them.
+# Bounds are proven by probes alone, because no label fixes how much a run may spend, so
+# no model-entered run can give a bound a right stop answer. The controls below that
+# cannot fire on this path keep probe-only proof as well.
+through_model = ["comparator", "gate"]
+
 # Controls that cannot produce their stopping outcome on the path the live loop runs,
 # with the reason and the probe that proves the stop side below the live wiring
 # (live/probes.py). The loader refuses an entry without a why. Without these, the check

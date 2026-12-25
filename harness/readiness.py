@@ -9,7 +9,11 @@ cannot tell a firing that was right from one that was wrong, so the night a gate
 everything proves the gate alive; and a firing recorded by code that has since been
 replaced still counts. `KnownAnswerReadiness` is the rule this edition adopts: a control
 counts as alive only on a right answer fixed before it ran, seen on both sides (stopping
-and passing), on the build that is about to run.
+and passing), on the build that is about to run. Below-the-model probes prove a control can still stop
+and pass; a comparator or gate also needs at least one right answer entered through the
+model on the build (a probe run, or any stamped live run, judged by its label), because
+only that path shows what the model now sends it. Bounds, and controls written down as
+unable to fire on the live path, are proven by probes alone.
 """
 
 from __future__ import annotations
@@ -312,6 +316,8 @@ class ReadinessPolicy:
     expected: tuple[str, ...]
     stop_paths: frozenset[str] = frozenset()
     cannot_fire: Mapping[str, CannotFire] = field(default_factory=dict)
+    #: Roles whose controls need a right answer entered through the model on the build.
+    through_model: frozenset[Role] = frozenset()
 
     @classmethod
     def load(cls, path: Path) -> "ReadinessPolicy":
@@ -337,10 +343,20 @@ class ReadinessPolicy:
                     f"{path.name}: {control!r} cannot fire but is not an expected control"
                 )
             entries[control] = CannotFire(control, why, str(item.get("probe", "")))
+        try:
+            roles = frozenset(Role(str(r)) for r in raw.get("through_model", []))
+        except ValueError as exc:
+            raise ReadinessPolicyError(f"{path.name}: through_model: {exc}") from exc
+        if Role.BOUND in roles or Role.SENSOR in roles:
+            raise ReadinessPolicyError(
+                f"{path.name}: through_model names a role no model-entered answer can "
+                f"prove on its stop side"
+            )
         return cls(
             expected,
             frozenset(str(n) for n in raw.get("stop_paths", [])),
             entries,
+            roles,
         )
 
 
@@ -376,6 +392,20 @@ def expected_present(
     )
 
 
+def through_the_model(
+    control: str, answers: Iterable[Answer], *, build: str, since: datetime
+) -> Finding | None:
+    """A failing finding when CONTROL has no right answer entered through the model on
+    this build; None when it has one. Probes below the model cannot see what the model
+    now sends a comparator or a gate."""
+    if any(a.control == control and a.entered == "model" and a.right
+           and a.build == build and a.at >= since for a in answers):
+        return None
+    return Finding(control, False,
+                   "both sides proven below the model; no right answer through the "
+                   "model on this build")
+
+
 @dataclass(frozen=True)
 class KnownAnswerReadiness(QueueDrainReadiness):
     """The tightened rule. The first edition's checks of closure, authority, stop paths
@@ -405,10 +435,17 @@ class KnownAnswerReadiness(QueueDrainReadiness):
             expected_present(registry, policy.expected, log),
         ]
         since = now - self.max_age
-        controls: list[Any] = [*registry.comparators, *registry.gates, *registry.bounds]
-        for c in controls:
+        controls: list[tuple[Role, Any]] = [
+            *((Role.COMPARATOR, c) for c in registry.comparators),
+            *((Role.GATE, c) for c in registry.gates),
+            *((Role.BOUND, c) for c in registry.bounds),
+        ]
+        for role, c in controls:
             finding = proven(str(c.name), answers, build=build, since=since)
             entry = policy.cannot_fire.get(str(c.name))
+            if finding.passed and role in policy.through_model and entry is None:
+                finding = through_the_model(str(c.name), answers, build=build,
+                                            since=since) or finding
             if entry is not None:
                 finding = replace(
                     finding,
