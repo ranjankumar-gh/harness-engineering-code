@@ -140,12 +140,17 @@ class RunRecord(BaseModel):
     #: run and for every record written before the band was recorded.
     band: str | None = None
     band_reason: str | None = None
+    #: Chapter 17: the run was a known-answer probe (`run --probe`): planted traffic whose
+    #: answer the ticket's label fixed before it ran (`labels_digest` says which labels),
+    #: so a dashboard can leave it out of its rates. None (and left out of the written
+    #: line) for every other run, so no earlier record gains the field.
+    probe: bool | None = None
 
 
 #: Fields left out of the written line when None, so a record that never had one is
 #: written exactly as it always was.
 OMIT_WHEN_NONE = ("removals", "signals", "deduplicated", "resume", "stop", "band",
-                  "band_reason")
+                  "band_reason", "probe")
 
 
 def serialise(rec: RunRecord) -> str:

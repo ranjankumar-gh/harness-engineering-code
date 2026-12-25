@@ -25,8 +25,9 @@ from live import budget
 from live.variants import FULL, FULL_INTAKE, component_names
 
 #: The record fields a FULL run wrote before Chapter 4. FULL must not gain one. Chapter
-#: 12's `resume` is written only by a run that resumed, which FULL never does.
-FULL_FIELDS = frozenset(RunRecord.model_fields) - {"removals", "resume", "stop"}
+#: 12's `resume` is written only by a run that resumed, which FULL never does; Chapter
+#: 17's `probe` only by a run marked `--probe`.
+FULL_FIELDS = frozenset(RunRecord.model_fields) - {"removals", "resume", "stop", "probe"}
 
 
 def say(text: str) -> ModelTurn:

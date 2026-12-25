@@ -1,0 +1,43 @@
+# What the readiness check is told rather than discovers. Chapter 17.
+#
+# A check that iterates the registry cannot see a control somebody deleted: it leaves the
+# list the check iterates. So the controls the deployment expects are declared here, and
+# the check reports every one that is not registered. `build_registry`'s own docstring
+# admits that nothing checks at startup that a deployment omitted none; this is that check.
+expected = [
+  "structured-output",
+  "invoice-belongs-to-account",
+  "amounts-grounded",
+  "tool-admission",
+  "merge-gate",
+  "band-gate",
+  "policy-gate",
+  "band-integrity",
+  "run-ceilings",
+  "replay-bound",
+]
+
+# The stop paths the deployment says are armed. Names only: this repository builds none
+# of the four (an anomaly detector, an override flag the harness reads, an interceptor at
+# the credential, a watchdog in its own process). A stop that runs in the harness's own
+# process cannot prove it survives a wedged harness, which is the only thing a stop is for.
+stop_paths = ["anomaly-detector", "override-flag", "credential-interceptor", "watchdog"]
+
+# Controls that cannot produce their stopping outcome on the path the live loop runs,
+# with the reason and the probe that proves the stop side below the live wiring
+# (live/probes.py). The loader refuses an entry without a why. Without these, the check
+# reports each one unproven forever, and the team learns to ignore the line.
+[[cannot_fire]]
+control = "structured-output"
+why = "the provider delivers each tool call already parsed, and the loop judges the JSON it re-serialises, so the verdict passes by construction"
+probe = "structured-output/stop"
+
+[[cannot_fire]]
+control = "band-integrity"
+why = "the bound re-resolves the band from the same evidence the run was admitted on, and two of its three answers are constants on this path, so it never finds the band wider"
+probe = "band-integrity/stop"
+
+[[cannot_fire]]
+control = "replay-bound"
+why = "the loop registers it with an effect log nothing writes and no pending step; a resume asks a separate instance about the pending step, which records no signal"
+probe = "replay-bound/stop"

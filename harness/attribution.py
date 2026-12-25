@@ -357,7 +357,7 @@ class AttributionProtocol:
     def vacuously_cleared(self) -> tuple[Layer, ...]:
         """Layers with no question that convicts them, which are cleared for free.
 
-        Chapter 17's `Finding.vacuous`, one level up: clearing a layer means every
+        A check over nothing passes, one level up: clearing a layer means every
         question that could convict it failed, and over an empty set of questions that is
         true without anybody looking. A protocol missing a layer's questions does not
         fall silent about that layer. It exonerates it, on every case, forever.
