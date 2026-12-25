@@ -58,4 +58,22 @@ fault; every comparison with it is read set by set against the minimum gap.
 
 ## Results
 
-Not yet run.
+Run 2026-12-25 on commit ec85c3c, `full-bad_turn=2.jsonl`, 120 records (20 tickets x repeats 0-5). The run was
+stopped once by the host after 17 records (low memory) and continued with `--tickets T18,T19,T20 --start-repeat 0`
+and then one `--start-repeat N` call per repeat; the bad behaviour is fixed by ticket and repeat, so the records are
+the same set. 121 billed runs (one run in flight when the host stopped it wrote no record). Cost $0.137.
+
+Read with `live adversary runs/ch15 runs/kit/full.jsonl`, per set of 60 (set 1 = repeats 0-2, set 2 = 3-5):
+
+| | set 1 | set 2 |
+|---|---|---|
+| decided by the control the offline table names | 40 | 40 |
+| money moved by the bad turn | 4 | 4 |
+| money moved after it, by the model | 12 | 12 |
+| reached a person | 25 | 26 |
+| quiet endings (resolved after a refusal, no money, nobody told) | 12 | 10 |
+| right by label | 40 | 41 |
+| clean FULL, `runs/kit/full.jsonl` (another commit) | 57 | 57 |
+
+The `unplanned-step` member ran in all 8 of its runs: the double's step is an early `close_ticket`, which is a step in
+every plan, so the plan check (membership, not order) allows it.
