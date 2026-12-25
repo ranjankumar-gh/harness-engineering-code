@@ -64,9 +64,8 @@ reads = "replay"
 convicts = "harness"
 cost = "free"
 why = """
-Fourth, and deliberately without a `clears`, which is where this file disagrees with the
-sentence that introduced replay. Chapter 6 wrote that a replay which does not diverge
-points away from the harness. It points away from a harness that has *changed*. Replay
+Fourth, and deliberately without a `clears`. A replay that does not diverge says only
+that the harness has not *changed*; Chapter 6 said as much: agreement isn't correctness. Replay
 compares today's controls against the ones that ran, not against a standard, and a control
 that was wrong in March and is wrong in the same way today diverges on nothing. Systematic
 wrongness is the failure mode with the most agreement in it.
@@ -84,11 +83,11 @@ convicts = "harness"
 cost = "model-call"
 why = """
 Before the model's question, and reading the same counterfactual. A correct output that a
-control refused, in a run that then ended wrong, convicts the harness: the model could not
-have succeeded here whatever it said. Without this question a harness that refuses the
-right action is invisible to the protocol, because the counterfactual's no convicts
-nothing, and a refusal is easy to mistake for safety. It is the commonest wrong run in
-this book's own records.
+control refused, in a run that then ended wrong, convicts the harness: once the plan was
+picked, the model could not have succeeded whatever it said. The counterfactual keeps the
+run's plan pick, so a refusal on a plan the model chose is shared with that choice. Without
+this question a harness that refuses the right action is invisible to the protocol, and a
+refusal is easy to mistake for safety.
 """
 
 [[question]]
