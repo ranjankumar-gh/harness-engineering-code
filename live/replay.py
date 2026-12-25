@@ -53,7 +53,7 @@ from harness.merge import MergePolicyError
 from harness.roles import Role
 from harness.signals import Signal, SignalKind, SignalLog, unanswerable
 from harness.state import Spend
-from live.faults import Faults
+from live.faults import Faults, configured
 from live.intake import enter
 from live.loop import _ARTIFACTS, MERGE_GATE, assemble, call_tool, system_prompt
 from live.records import RunRecord, load
@@ -232,6 +232,7 @@ def replay_record(
         return out
 
     faults = faults_of(rec)
+    ticket = configured(ticket, faults)  # Chapter 14: as the run was configured
     header = (f"Ticket {ticket.support_ticket_id} on account {ticket.account_id} "
               f"(mode: {ticket.mode.value}).")
     customer = f"Subject: {ticket.subject}\n\n{ticket.body}"

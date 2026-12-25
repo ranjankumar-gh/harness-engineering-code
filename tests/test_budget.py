@@ -387,3 +387,43 @@ def test_the_example_prints_what_it_printed_before_the_floor_gate(
 
     main()
     assert capsys.readouterr().out == EXAMPLE_OUTPUT
+
+
+def test_a_lost_span_narrows_a_run_and_never_widens_one() -> None:
+    """Chapter 14's rule, at Chapter 5's step: an eviction can only narrow the band.
+
+    A run already at observe stays at observe; writing advise there would widen it."""
+    pytest.importorskip("langgraph")
+    from harness.authority import Band
+    from harness.billing import BillingFacts
+    from harness.graph.assembly import make_assembly_node
+    from harness.state import Mode, RunState
+
+    raw = {c.label: c.text for c in minimal()}
+    raw["kb_articles"] = tokens(9000)  # over its own cap: one span is lost
+    node = make_assembly_node(BUDGET)
+    for before, after in (
+        (Band.OBSERVE, Band.OBSERVE),
+        (Band.ADVISE, Band.ADVISE),
+        (Band.ACT_WITHIN_BOUNDS, Band.ADVISE),
+        (Band.CLOSED_LOOP, Band.ADVISE),
+    ):
+        run: RunState[BillingFacts] = RunState(
+            run_id="r5", mode=Mode.QUEUE_DRAIN,
+            facts=BillingFacts("88421", "acct_4417", raw=raw), band=before.value,
+        )
+        assert node(run)["band"] == after.value, before
+
+
+def test_nothing_lost_leaves_the_band_where_it_was() -> None:
+    pytest.importorskip("langgraph")
+    from harness.billing import BillingFacts
+    from harness.graph.assembly import make_assembly_node
+    from harness.state import Mode, RunState
+
+    raw = {c.label: c.text for c in minimal()}
+    run: RunState[BillingFacts] = RunState(
+        run_id="r5", mode=Mode.QUEUE_DRAIN,
+        facts=BillingFacts("88421", "acct_4417", raw=raw), band="closed-loop",
+    )
+    assert make_assembly_node(BUDGET)(run)["band"] == "closed-loop"

@@ -49,7 +49,7 @@ again, because the person it was waiting for may have answered hours ago."""
 [[field]]
 name = "band"
 restore = "rederived"
-why = """Derived from mode and policy at resume. A band read back from a checkpoint is a
+why = """Resolved again from evidence at resume. A band read back from a checkpoint is a
 grant that outlived the reason it was given."""
 
 [[field]]

@@ -94,6 +94,53 @@ def test_the_fallback_model_costs_the_overnight_run_its_band() -> None:
     assert band is Band.OBSERVE and "primary_model" in why
 
 
+# ------------------------------------------------------------- the probe
+
+
+def on_shift(mode: Mode, reviewer: bool) -> RunState[BillingFacts]:
+    return RunState(
+        run_id="r14",
+        mode=mode,
+        facts=BillingFacts("T-5120", "acct_7730", reviewer_on_shift=reviewer),
+    )
+
+
+def test_the_probe_reads_who_is_on_shift_not_the_mode() -> None:
+    from harness.agent import observed_evidence
+
+    for mode in (Mode.COPILOT, Mode.QUEUE_DRAIN):
+        assert observed_evidence(on_shift(mode, True)).reviewer_reachable
+        assert not observed_evidence(on_shift(mode, False)).reviewer_reachable
+
+
+def test_a_daytime_setting_with_nobody_signed_in_resolves_to_advise() -> None:
+    # Chapter 1's seventh failure: the overnight queue configured as daytime. The setting
+    # names copilot; the rota says nobody is there; the band follows the rota.
+    from harness.agent import observed_evidence
+
+    merged = on_shift(Mode.COPILOT, False)
+    band, why = TABLE.resolve(COPILOT, observed_evidence(merged))
+    assert band is Band.ADVISE and "missing reviewer_reachable" in why
+    staffed, _ = TABLE.resolve(COPILOT, observed_evidence(on_shift(Mode.COPILOT, True)))
+    assert staffed is Band.ACT_WITHIN_BOUNDS
+
+
+def test_facts_that_say_nothing_about_the_rota_resolve_narrow() -> None:
+    from harness.agent import observed_evidence
+
+    silent: RunState[object] = RunState(run_id="r14", mode=Mode.COPILOT, facts=object())
+    assert not observed_evidence(silent).reviewer_reachable
+
+
+def test_the_bound_stops_a_merged_run_the_probe_finds_unstaffed() -> None:
+    from harness.agent import observed_evidence
+
+    merged = on_shift(Mode.COPILOT, False)
+    merged.band = Band.ACT_WITHIN_BOUNDS.value  # what a setting-read band would give it
+    with pytest.raises(BoundExceeded, match="evidence supports advise"):
+        BandIntegrity(TABLE, observed_evidence).check(merged)
+
+
 def test_evidence_nobody_declared_raises_rather_than_passing() -> None:
     with pytest.raises(AuthorityError, match="no evidence named"):
         Evidence().holds("looks_fine")
@@ -175,10 +222,17 @@ def test_the_widest_band_is_not_the_one_with_the_dangerous_action() -> None:
     assert supervised and "person in the path" in why_supervised
 
 
-def test_a_band_that_executes_nothing_reaches_nothing_but_the_hatch() -> None:
-    for tool in ("get_invoice", "issue_refund", "post_ticket_reply"):
-        allowed, _ = permits(TABLE, Band.ADVISE, tool, COPILOT, REGISTRY, GATES)
-        assert not allowed
+def test_a_band_that_executes_nothing_reaches_nothing_but_reads_and_the_hatch() -> None:
+    for band in (Band.OBSERVE, Band.ADVISE):
+        for mode in (COPILOT, OVERNIGHT):
+            for tool in ("get_invoice", "get_ticket", "get_account", "search_kb",
+                         "search_tickets"):
+                allowed, why = permits(TABLE, band, tool, mode, REGISTRY, GATES)
+                assert allowed and "read" in why, (band, tool)
+            for tool in ("issue_refund", "post_ticket_reply", "apply_credit",
+                         "close_ticket"):
+                allowed, _ = permits(TABLE, band, tool, mode, REGISTRY, GATES)
+                assert not allowed, (band, tool)
     allowed, why = permits(
         TABLE, Band.OBSERVE, "escalate_to_human", OVERNIGHT, REGISTRY, GATES
     )
@@ -219,13 +273,84 @@ def test_the_bound_reads_no_proposal() -> None:
 
 def test_the_gate_escalates_inside_an_executing_band_and_refuses_outside_one() -> None:
     gate = BandGate(TABLE, REGISTRY, GATES)
-    advising = run(Mode.COPILOT, Band.ADVISE)
-    refused = gate.decide(Proposal("issue_refund", {}), advising, {})
+    observing = run(Mode.COPILOT, Band.OBSERVE)
+    refused = gate.decide(Proposal("issue_refund", {}), observing, {})
     assert refused.disposition is Disposition.REFUSE
+
+    # advise exists to hand a proposal to a person, so its writes escalate.
+    advising = run(Mode.COPILOT, Band.ADVISE)
+    for tool in ("issue_refund", "post_ticket_reply", "apply_credit"):
+        handed = gate.decide(Proposal(tool, {}), advising, {})
+        assert handed.disposition is Disposition.ESCALATE, tool
+    read = gate.decide(Proposal("get_invoice", {}), advising, {})
+    assert read.disposition is Disposition.ALLOW
 
     overnight = run(Mode.QUEUE_DRAIN, Band.CLOSED_LOOP)
     big = gate.decide(Proposal("issue_refund", {}), overnight, {})
     assert big.disposition is Disposition.ALLOW, "50.00 cap is the gate policy's job"
+
+
+# -------------------------------------------------- band names defined once
+
+
+def test_the_shipped_files_name_only_bands_the_table_defines() -> None:
+    from harness.agent import Artifacts, named_bands
+    from harness.authority import require_bands
+    from harness.resilience import ResiliencePolicy
+
+    shipped = Artifacts.load()
+    resilience = ResiliencePolicy.load("policies/resilience.toml")
+    named = named_bands(shipped.budget, resilience)
+    assert set(named) == {"run-budget.toml", "resilience.toml"}
+    assert "closed-loop" in named["run-budget.toml"]
+    assert named["resilience.toml"] == ("advise",)
+    require_bands(TABLE, named)
+
+
+def test_a_band_typo_in_the_budget_config_refuses_startup() -> None:
+    # The probe the brief ran: this typo passes load and Chapter 13's four checks, and
+    # leaves an overnight run with no run ceilings at all.
+    from harness.agent import Artifacts, build_harness
+    from harness.authority import BandsUndefined
+
+    shipped = Artifacts.load()
+    typo = replace(shipped, budget=replace(shipped.budget, ceilings=tuple(
+        replace(c, band="closed_loop") if c.band == "closed-loop" else c
+        for c in shipped.budget.ceilings
+    )))
+    with pytest.raises(BandsUndefined, match="run-budget.toml: closed_loop"):
+        build_harness(typo)
+
+
+def test_a_fallback_naming_an_undefined_band_is_refused() -> None:
+    from harness.agent import Artifacts, named_bands
+    from harness.authority import BandsUndefined, require_bands
+    from harness.resilience import ResiliencePolicy
+
+    resilience = ResiliencePolicy.load("policies/resilience.toml")
+    old = replace(resilience, fallbacks=tuple(
+        replace(f, max_band="propose-only") for f in resilience.fallbacks
+    ))
+    with pytest.raises(BandsUndefined, match="resilience.toml: propose-only"):
+        require_bands(TABLE, named_bands(Artifacts.load().budget, old))
+
+
+def test_the_live_harness_refuses_an_undefined_band_before_the_run() -> None:
+    from harness.agent import Artifacts
+    from harness.authority import BandsUndefined
+    from live.faults import NO_FAULTS
+    from live.loop import assemble
+    from live.tickets import load_tickets
+    from live.variants import FULL
+
+    shipped = Artifacts.load()
+    typo = replace(shipped, budget=replace(shipped.budget, ceilings=tuple(
+        replace(c, band="act_within_bounds") if c.band == "act-within-bounds" else c
+        for c in shipped.budget.ceilings
+    )))
+    ticket = load_tickets()[0]
+    with pytest.raises(BandsUndefined, match="act_within_bounds"):
+        assemble(ticket, FULL, NO_FAULTS, "r", "system", "header", base=typo)
 
 
 # ------------------------------------------------------------ the composite

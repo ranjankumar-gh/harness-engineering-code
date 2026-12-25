@@ -25,7 +25,7 @@ from typing import Mapping, Sequence
 
 from harness.errors import HarnessError
 from harness.gates import GatePolicy
-from harness.tools import ToolRegistry
+from harness.tools import Direction, ToolRegistry
 
 
 class AuthorityError(HarnessError):
@@ -209,9 +209,14 @@ def permits(
     spec = table.spec(band)
     if tool == table.escape_hatch:
         return True, f"{tool} is the escape hatch and no band gates it"
-    if not spec.executes:
-        return False, f"{band.value} produces no actions"
     tool_spec = registry.spec(tool)
+    if not spec.executes:
+        # A band that acts on nothing still reads: observe correlates, advise gathers the
+        # evidence it hands a person. Direction and reversibility are the registry's.
+        if tool_spec is not None and tool_spec.direction is Direction.READ \
+                and tool_spec.reversible:
+            return True, f"{tool} is a read, and {band.value} still reads"
+        return False, f"{band.value} produces no actions"
     if tool_spec is None:
         return False, f"{tool} is not in the tool registry"
     if tool_spec.reversible:
@@ -278,6 +283,26 @@ def undefined_bands(table: BandTable, named: Sequence[str]) -> tuple[str, ...]:
         for name in sorted(set(named))
         if name not in known
     )
+
+
+class BandsUndefined(AuthorityError):
+    """Another file names a band this table does not define, found at startup."""
+
+
+def require_bands(table: BandTable, named: Mapping[str, Sequence[str]]) -> None:
+    """Refuse to start when any file in NAMED keys on a band the table does not define.
+
+    NAMED maps a file to the band names it uses. Beside Chapter 10's
+    `require_agreement` and Chapter 13's `require_budget`: a ceiling keyed on a band
+    nothing resolves to never runs, so one misspelt name leaves a run with no ceiling.
+    """
+    found = [f"{source}: {text}" for source, names in named.items()
+             for text in undefined_bands(table, names)]
+    if found:
+        raise BandsUndefined(
+            "a file names a band the authority table does not define, so the harness "
+            "will not start:\n" + "\n".join(f"  - {f}" for f in found)
+        )
 
 
 # --------------------------------------------------------- the composite band

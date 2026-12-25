@@ -6,7 +6,7 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
-from harness.authority import Band
+from harness.authority import Band, narrower
 from harness.budget import ContextBudget
 from harness.components.assembly import Candidate, ContextAssembler, FloorGate
 from harness.state import RunState
@@ -26,7 +26,9 @@ def make_assembly_node(budget: ContextBudget) -> Any:
         context, evictions = assembler.assemble(candidates)
         return {
             "context": context,                                   # <- through the channel
-            "band": Band.ADVISE.value if evictions else state.band,
+            # Chapter 14: a lost span narrows the run to advise at most, never widens it.
+            "band": (narrower(Band(state.band), Band.ADVISE).value
+                     if evictions else state.band),
         }
 
     return assemble

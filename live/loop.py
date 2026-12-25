@@ -78,8 +78,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
 
-from harness.agent import Artifacts, consequence_resolver, observed_evidence
-from harness.authority import Band
+from harness.agent import Artifacts, consequence_resolver, named_bands, observed_evidence
+from harness.authority import Band, Evidence, require_bands
 from harness.billing import BillingFacts
 from harness.billing import Invoice as LedgerInvoice
 from harness.boundary import Context, Origin
@@ -98,7 +98,7 @@ from harness.repair import RepairLadder
 from harness.resilience import ResiliencePolicy
 from harness.roles import Correction, Harness, Recorder, Role
 from harness.signals import SignalLog, SignalRecorder
-from harness.state import Draft, Proposal, RunState, Spend
+from harness.state import Draft, Proposal, RunContext, RunState, Spend
 from harness.tools import Param, ParamType, ToolRegistry, require_agreement
 from live.budget import BUDGET, charge
 from live.faults import (
@@ -109,6 +109,8 @@ from live.faults import (
     Faults,
     LostWriteResponse,
     SimulatedCrash,
+    configured,
+    merge_applied,
     scale_ceilings,
     summarise_limits,
     wrap,
@@ -299,6 +301,9 @@ class Assembly:
     artifacts: Artifacts
     harness: Harness[BillingFacts] | None
     state: RunState[BillingFacts] | None
+    #: Chapter 14: the resolver's sentence for the band the run was admitted at; None
+    #: when bare.
+    band_reason: str | None = None
 
 
 def assemble(
@@ -314,6 +319,7 @@ def assemble(
     clock: Callable[[], datetime] | None = None,
     around: Callable[[str, Callable[..., object]], Callable[..., object]] | None = None,
     backend: BillingBackend | None = None,
+    evidence_of: Callable[[RunContext[Any]], Evidence] = observed_evidence,
 ) -> Assembly:
     """The world, the tools and the harness for one run of TICKET under VARIANT.
 
@@ -328,9 +334,16 @@ def assemble(
     or (`StepsUnreachable`, Chapter 11) when the merge policy and the registry do, or
     (`RestoreLineUndecided`, Chapter 12) when the checkpoint spec leaves a field, a write
     or the loop's message list undecided, or (`BudgetUndecided`, Chapter 13) when the
-    budget config fails one of its four checks. Bare sends no key and checks nothing: it has no
-    policy to disagree with. BACKEND, when given, is the billing service a resumed run
-    works against again (Chapter 12): the service outlives the crash.
+    budget config fails one of its four checks, or (`BandsUndefined`, Chapter 14) when
+    another file names a band the authority table does not define. Bare sends no key
+    and checks nothing: it has no policy to disagree with. BACKEND, when given, is the
+    billing service a resumed run works against again (Chapter 12): the service
+    outlives the crash.
+
+    Chapter 14: the band is resolved here, once, from the ticket's configured mode and
+    EVIDENCE_OF's answers (who is on shift, from the ticket's rota), and its reason is
+    kept on the assembly. EVIDENCE_OF is the default probe everywhere but the derived
+    setting-read row (`live.bands`), which replays with the probe that read the mode.
     """
     world = ticket.world
     backend = BillingBackend(world) if backend is None else backend
@@ -342,6 +355,7 @@ def assemble(
     if not variant.bare:
         require_budget(shipped.budget, LADDER, RESILIENCE, shipped.tools, shipped.gates,
                        shipped.bands)
+        require_bands(shipped.bands, named_bands(shipped.budget, RESILIENCE))
         require_agreement(artifacts.tools, artifacts.gates)
         require_reachable(artifacts.merge, frozenset(t.name for t in artifacts.tools.tools))
         require_restore_line(artifacts.checkpoint, RunState, artifacts.tools)
@@ -362,7 +376,8 @@ def assemble(
         inv = world.invoices.get(invoice_id)
         return None if inv is None else inv.amount
 
-    registry = registry_for(artifacts, variant, invoice_amount, InMemoryEffectLog())
+    registry = registry_for(artifacts, variant, invoice_amount, InMemoryEffectLog(),
+                            evidence_of)
     harness = Harness(
         registry, tools, recorder=recorder, clock=clock,
         subject_of=consequence_resolver(artifacts, invoice_amount),
@@ -375,16 +390,17 @@ def assemble(
             for i in world.invoices.values()
             if i.account_id == ticket.account_id
         ),
+        reviewer_on_shift=ticket.reviewer_on_shift,
     )
     state = RunState(run_id=run_id, mode=ticket.mode, facts=facts)
-    band: Band = artifacts.bands.resolve(ticket.mode.value, observed_evidence(state))[0]
+    band, why = artifacts.bands.resolve(ticket.mode.value, evidence_of(state))
     state.band = band.value
     state.context = (
         Context()
         .add(Origin.OPERATOR, system, "system")
         .add(Origin.OPERATOR, header, "ticket-header")
     )
-    return Assembly(backend, tools, artifacts, harness, state)
+    return Assembly(backend, tools, artifacts, harness, state, why)
 
 
 @dataclass(frozen=True)
@@ -615,6 +631,8 @@ def run_ticket(
     the call, so a test can patch it); tests pass one that does not wait.
     """
     run_id = f"{chapter}-{ticket.ticket_id}-{variant.name}-r{repeat}-{uuid.uuid4().hex[:8]}"
+    # Chapter 14: a merged config changes how the run is set up, never who is on shift.
+    ticket = configured(ticket, faults)
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     header = (
         f"Ticket {ticket.support_ticket_id} on account {ticket.account_id} "
@@ -678,6 +696,9 @@ def run_ticket(
                    around=around)
     backend, artifacts, state = asm.backend, asm.artifacts, asm.state
     schemas = _schemas(artifacts.tools, ticket.mode.value)
+    #: Chapter 14: the band the run was admitted at and why, for the record.
+    admitted_band = (None if state is None or asm.band_reason is None
+                     else (state.band, asm.band_reason))
 
     if not_admitted is None:  # a refused ticket makes no model call and is not charged
         charge(model.name, 1, budget_path)
@@ -764,7 +785,8 @@ def run_ticket(
             billing = [] if outage is None else list(outage.applied)
             writes = [] if lost is None else list(lost.applied)
             crashes = [] if crash is None else list(crash.applied)
-            rec["applied"] = (prompt + list(getattr(agent_model, "applied", [])) + billing
+            rec["applied"] = (merge_applied(ticket) + prompt
+                              + list(getattr(agent_model, "applied", [])) + billing
                               + writes + crashes)
         return rec
 
@@ -800,6 +822,8 @@ def run_ticket(
             removals=removals,
             signals=None if signals is None else [as_line(sig) for sig in signals],
             resume=resume_block,
+            band=None if admitted_band is None else admitted_band[0],
+            band_reason=None if admitted_band is None else admitted_band[1],
         )
 
     def dispatch(name: str, arguments: dict[str, object],
