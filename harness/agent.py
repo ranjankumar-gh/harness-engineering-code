@@ -1,8 +1,8 @@
 """The billing agent's harness, assembled. Chapter 15.
 
-Eleven chapters each built one control and wired it into a graph of its own, which is
-what made each one explainable. None of them put the controls on one path, so nothing
-in this package has ever run `check_closure` over the set. This module is that path.
+Each control chapter explains one control in a graph of its own; this module puts every
+registrable control on one path. The live loop builds its harness here, and `Harness`
+runs Chapter 3's `check_closure` over the set every time one is built.
 
 It exists in the package rather than in the suite on purpose. A test that constructs the
 harness it tests is exercising a program nobody deploys, which is Chapter 10's Split
@@ -114,7 +114,8 @@ def build_registry(
     `omit` leaves a named control out. It is here for ablation, which is Chapter 15's
     answer to Chapter 17's Silent Pass: the only way to find out what a control is
     buying is to build the harness without it and re-run the adversary. Production
-    passes an empty set, and a startup check that it did is four lines.
+    passes an empty set; the live kit passes one only for a `without-...` setup, and
+    nothing checks at startup that a deployment passed none.
     """
     registry: HarnessRegistry[BillingFacts] = HarnessRegistry()
 

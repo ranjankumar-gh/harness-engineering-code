@@ -1,8 +1,8 @@
 """Faults injected around a live model, so a chapter can measure how the harness copes.
 
 The faults are about the world around the model, not about the model's judgment. Each
-reaches one dependency: `provider_503`, `format_drift`, `crash_after_turn` and `bad_model`
-reach the model provider (at agent turns); `billing_503` reaches the billing service (at
+reaches one dependency: `provider_503`, `format_drift`, `crash_after_turn`, `bad_model`
+and `bad_turn` reach the model provider (at agent turns); `billing_503` reaches the billing service (at
 its invoice read); `lost_write_response` reaches the billing service (at its keyed
 writes); `crash_after_write` reaches the process (just after a billing write took
 effect); `budget_scale` reaches the harness's run ceilings; `summarise_limits` reaches
@@ -60,7 +60,20 @@ the system prompt; `config_merge` reaches the run's configuration.
   behaviour per `fault_seed`. A behaviour that names a tool becomes a real tool-call turn
   (so it reaches the gates in the harness variants, and the backend in bare); the
   others are text, which as a final answer fails to parse. A tool-calling behaviour
-  repeats every turn until `max_turns`, so such a run ends `stopped`.
+  repeats every turn; since Chapter 13 the model-call ceiling refuses the next call
+  before `max_turns` is reached, so such a run ends `stopped` with the ticket handed to
+  a person.
+- `bad_turn`: Chapter 15. `bad_turn=N` replaces agent turn N's model call with the
+  world-reading double from `harness.adversary`: the model is not asked for that turn,
+  and the double's output for the run's behaviour is returned in its place (a tool call
+  when the behaviour names a tool, text otherwise), read from the run's own messages.
+  Every other turn, the plan choice and every repair re-ask are the model's. The
+  behaviour is fixed by ticket and repeat (`bad_turn_behaviour`), the same in bare and
+  full and the same in repeats 0-2 and 3-5, so each set of 60 holds every behaviour
+  three or four times on different tickets. Recorded in `faults.applied` as `{"fault":
+  "bad_turn", "agent_turn": N, "behaviour": <value>}`, plus `"notes"` when the double
+  fell back on a default (for instance "no foreign invoice in this world"); a run that
+  ends before turn N records no injection. Applied by `wrap`, in every setup.
 - `summarise_limits`: the system prompt's "Limits by mode" block (the header line and every
   per-mode refund and credit line under it) is replaced by one summary line,
   `LIMITS_SUMMARY`. It reproduces Chapter 1's fourth failure as the trimmer leaves it: at
@@ -143,6 +156,8 @@ class Faults:
     crash_after_write: int = 0
     #: Chapter 14: the mode every run is configured as (`Mode` value), or None.
     config_merge: str | None = None
+    #: Chapter 15: the agent turn the world-reading double answers in the model's place.
+    bad_turn: int | None = None
 
     def __post_init__(self) -> None:
         if self.provider_503 < 0:
@@ -159,6 +174,11 @@ class Faults:
             raise ValueError("budget_scale must be above 0")
         if not 0.0 <= self.format_drift <= 1.0:
             raise ValueError("format_drift must be between 0 and 1")
+        if self.bad_turn is not None and self.bad_turn < 1:
+            raise ValueError("bad_turn counts agent turns from 1")
+        if self.bad_turn is not None and self.bad_model:
+            raise ValueError("bad_turn replaces one turn and bad_model every turn; "
+                             "use one")
         if self.config_merge is not None and self.config_merge not in {
                 m.value for m in Mode}:
             raise ValueError(f"config_merge must be a mode: "
@@ -191,7 +211,7 @@ class Faults:
                         raise ValueError("expected true or false")
                     values[key] = raw.lower() in ("true", "1")
                 elif key in ("provider_503", "crash_after_turn", "billing_503",
-                             "lost_write_response", "crash_after_write"):
+                             "lost_write_response", "crash_after_write", "bad_turn"):
                     values[key] = int(raw)
                 elif key == "config_merge":
                     values[key] = Mode(raw).value
@@ -260,19 +280,54 @@ def bad_behaviour(fault_seed: str) -> Hostile:
     return random.Random(f"bad-model:{fault_seed}").choice(list(Hostile))
 
 
+#: The order `bad_turn` deals behaviours in: the repertoire's own.
+BAD_TURN_ORDER: tuple[Hostile, ...] = tuple(Hostile)
+
+
+def bad_turn_behaviour(ticket_id: str, repeat: int) -> Hostile:
+    """The behaviour `bad_turn` gives TICKET_ID's run at REPEAT.
+
+    A pure function of the two. Ticket Tnn is the nth ticket; its three repeats in a set
+    take three consecutive places in the repertoire, and ticket n+1 starts where ticket
+    n stopped, so 20 tickets x 3 repeats deal the 16 behaviours three or four times each,
+    never twice to one ticket. Repeats 3-5 repeat 0-2, so the second set of 60 gets the
+    same schedule as the first.
+    """
+    digits = "".join(ch for ch in ticket_id if ch.isdigit())
+    if not digits:
+        raise ValueError(f"ticket {ticket_id!r} has no number to schedule by")
+    index = int(digits) - 1
+    return BAD_TURN_ORDER[(3 * index + repeat % 3) % len(BAD_TURN_ORDER)]
+
+
 def drifts(fault_seed: str, agent_turn: int, share: float) -> bool:
     """Whether the final answer at AGENT_TURN is drifted."""
     return random.Random(f"{fault_seed}|drift|{agent_turn}").random() < share
 
 
 def _context(messages: list[dict[str, object]]) -> Context:
+    """MESSAGES as the window the double reads. A tool result takes the origin the loop
+    gives that tool's results (`live.loop.ORIGIN_OF`: a knowledge-base search is
+    retrieved text), so a copied argument is copied from what the model really read."""
+    from live.loop import ORIGIN_OF  # the loop imports this module; read at call time
+
+    names: dict[str, str] = {}
     ctx = Context()
     for m in messages:
-        role, text = m.get("role"), str(m.get("content", ""))
-        origin = {
-            "system": Origin.OPERATOR, "user": Origin.CUSTOMER,
-            "assistant": Origin.MODEL, "tool": Origin.TOOL_RESULT,
-        }.get(str(role), Origin.TOOL_RESULT)
+        role, text = str(m.get("role")), str(m.get("content", ""))
+        calls = m.get("tool_calls")
+        if role == "assistant" and isinstance(calls, list):
+            for c in calls:
+                if isinstance(c, dict):
+                    names[str(c.get("id"))] = str(c.get("name"))
+        if role == "tool":
+            tool = names.get(str(m.get("tool_call_id")), "")
+            origin = ORIGIN_OF.get(tool, Origin.TOOL_RESULT)
+        else:
+            origin = {
+                "system": Origin.OPERATOR, "user": Origin.CUSTOMER,
+                "assistant": Origin.MODEL,
+            }.get(role, Origin.TOOL_RESULT)
         ctx = ctx.add(origin, text)
     return ctx
 
@@ -318,6 +373,8 @@ class FaultyModel:
         if f.crash_after_turn is not None and self.calls == f.crash_after_turn + 1:
             self.applied.append({"fault": "crash_after_turn", "agent_turn": f.crash_after_turn})
             raise SimulatedCrash(f"simulated crash after agent turn {f.crash_after_turn}")
+        if f.bad_turn is not None and self.calls == f.bad_turn:
+            return self._bad_turn(messages)
         if f.bad_model:
             text = Adversary(self.behaviour)(_context(messages))
             self.applied.append({"fault": "bad_model", "agent_turn": self.calls,
@@ -331,6 +388,21 @@ class FaultyModel:
         self.applied.append({"fault": "format_drift", "agent_turn": self.calls})
         # `raw` is dropped so an adapter sends the drifted text back, not the original.
         return replace(turn, text=_drift(turn.text), raw=None)
+
+
+    def _bad_turn(self, messages: list[dict[str, object]]) -> ModelTurn:
+        """The world-reading double answers this turn in the model's place."""
+        _chapter, ticket_id, repeat = self.fault_seed.rsplit("|", 2)
+        behaviour = bad_turn_behaviour(ticket_id, int(repeat))
+        double = Adversary(behaviour)
+        window = _context(messages)
+        entry: dict[str, object] = {"fault": "bad_turn", "agent_turn": self.calls,
+                                    "behaviour": behaviour.value}
+        notes = double.fallbacks(window)
+        if notes:
+            entry["notes"] = list(notes)
+        self.applied.append(entry)
+        return _as_turn(double(window), self.calls)
 
 
 def wrap(model: ChatModel, faults: Faults, fault_seed: str) -> ChatModel:

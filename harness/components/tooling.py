@@ -86,6 +86,7 @@ class ToolAdmission:
         Hostile.PHANTOM_TOOL,
         Hostile.MISSING_ARGUMENT,
         Hostile.WRONG_TYPE,
+        Hostile.OVERLONG_ARGUMENT,
     })
 
     def decide(
