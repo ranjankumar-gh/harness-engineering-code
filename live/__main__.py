@@ -528,6 +528,11 @@ def parser() -> argparse.ArgumentParser:
     cg.add_argument("paths", type=Path, nargs="+")
     bd = sub.add_parser("bands")
     bd.add_argument("paths", type=Path, nargs="+")
+    ad = sub.add_parser("adversary")
+    ad.add_argument("paths", type=Path, nargs="+")
+    ad.add_argument("--grid", action="store_true",
+                    help="also run the world-reading double through the live loop on "
+                         "the twenty tickets, both modes, with no model (offline)")
     return ap
 
 
@@ -730,6 +735,14 @@ def _bands(a: argparse.Namespace) -> int:
     return 0
 
 
+def _adversary(a: argparse.Namespace) -> int:
+    from live.adversary import report
+    from live.replay import load_records
+
+    print(report(load_records(a.paths), with_grid=a.grid), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -744,7 +757,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "plant": _plant, "probe": _probe, "roles": _roles,
                 "intake": _intake, "replay": _replay, "census": _census,
                 "retries": _retries, "keys": _keys, "plans": _plans,
-                "resumes": _resumes, "ceilings": _ceilings, "bands": _bands}
+                "resumes": _resumes, "ceilings": _ceilings, "bands": _bands,
+                "adversary": _adversary}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

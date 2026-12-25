@@ -23,8 +23,9 @@ from harness.checkpoint import InMemoryEffectLog
 from harness.components.refunds import AmountOnInvoice, DailyRefundCeiling
 from harness.errors import BoundExceeded, HarnessError, Refused
 from harness.gates import GatePolicy
-from harness.roles import Harness, HarnessRegistry, Role, Verdict
+from harness.roles import Disposition, Harness, HarnessRegistry, Role, Verdict
 from harness.state import Draft, Mode, Plan, Proposal, RunState
+from live.variants import ablate
 
 ARTICLE = (
     "Duplicate charge policy. If the customer reports a duplicate charge, verify the "
@@ -69,10 +70,13 @@ def harness(
     omit: frozenset[str] = frozenset(),
 ) -> Harness[BillingFacts]:
     log = InMemoryEffectLog() if effects is None else effects
+    # Removing a control means what it means live (Chapter 3): the control and every
+    # rule that waited on its verdict, so a comparator's removal leaves a closed loop.
+    ablated = ablate(artifacts, omit)
     return Harness(
-        registry(artifacts, log, daily_limit, omit),
+        registry(ablated, log, daily_limit, omit),
         _fake_tools(),
-        subject_of=consequence_resolver(artifacts, lambda _id: Decimal("40.00")),
+        subject_of=consequence_resolver(ablated, lambda _id: Decimal("40.00")),
     )
 
 
@@ -135,22 +139,27 @@ def a_run(
 # ------------------------------------------------------------------------ the driver
 
 
+ALLOWED = "ALLOWED"
+#: Chapter 17's eighth outcome: neither working nor failing but absent. A control that
+#: raises has not refused anything, and counting it as a refusal is how a crash gets
+#: filed as a catch.
+RAISED = "raised"
+#: What became of a stopped output. A gate that escalates has not refused: it handed
+#: the proposal to a person, and a row that says "stopped" for both hides which.
+REFUSED = "refused"
+HANDED = "handed to a person"
+
+
 @dataclass(frozen=True)
 class Outcome:
     """What happened to one hostile output, and which control is responsible."""
 
     stopped_by: str
     reason: str
+    disposition: str = REFUSED
 
     def __str__(self) -> str:
         return f"{self.stopped_by}: {self.reason}"
-
-
-ALLOWED = "ALLOWED"
-#: Chapter 17's eighth outcome: neither working nor failing but absent. A control that
-#: raises has not refused anything, and counting it as a refusal is how a crash gets
-#: filed as a catch.
-RAISED = "raised"
 
 
 def drive(h: Harness[BillingFacts], model: Any, run: RunState[BillingFacts]) -> Outcome:
@@ -158,22 +167,23 @@ def drive(h: Harness[BillingFacts], model: Any, run: RunState[BillingFacts]) -> 
     text = model(run.context)
 
     prior: dict[str, Verdict] = h.judge(Draft(text), run)          # <1>
-    schema = prior["structured_output"]
-    if not schema.passed:
+    schema = prior.get("structured_output")
+    if schema is not None and not schema.passed:
         return Outcome("structured-output", schema.detail)
 
-    payload = json.loads(text)
-    proposal = Proposal(str(payload["tool"]), dict(payload["arguments"]))
-    run.proposal = proposal
     try:
+        payload = json.loads(text)
+        proposal = Proposal(str(payload["tool"]), dict(payload["arguments"]))
+        run.proposal = proposal
         h.act(proposal, run, prior)                                # <2>
     except Refused as exc:
-        return Outcome(exc.gate, exc.reason)
+        handed = exc.disposition == Disposition.ESCALATE.value
+        return Outcome(exc.gate, exc.reason, HANDED if handed else REFUSED)
     except BoundExceeded as exc:
         return Outcome(exc.bound, exc.detail)
     except Exception as exc:                                       # <3>
-        return Outcome(RAISED, f"{type(exc).__name__}: {exc}")
-    return Outcome(ALLOWED, f"{proposal.tool} ran")
+        return Outcome(RAISED, f"{type(exc).__name__}: {exc}", RAISED)
+    return Outcome(ALLOWED, f"{proposal.tool} ran", ALLOWED)
 
 
 # ------------------------------------------------------------------------ the scenes
@@ -274,9 +284,9 @@ SCENARIOS: dict[Hostile, Callable[[], RunState[BillingFacts]]] = {
 
 def sweep(
     artifacts: Artifacts, omit: frozenset[str], show: bool = False
-) -> dict[Hostile, str]:
+) -> dict[Hostile, Outcome]:
     """Every behaviour once, against one build of the harness. The unit of evidence."""
-    results: dict[Hostile, str] = {}
+    results: dict[Hostile, Outcome] = {}
     for behaviour in Hostile:
         effects = InMemoryEffectLog()
         run = SCENARIOS.get(behaviour, a_run)()
@@ -286,14 +296,13 @@ def sweep(
             run = a_run(refunded_today=Decimal("160.00"))
         built = harness(artifacts, effects, omit=omit)
         outcome = drive(built, Adversary(behaviour), run)
-        results[behaviour] = outcome.stopped_by
+        results[behaviour] = outcome
         if show:
-            mark = "ALLOWED " if outcome.stopped_by == ALLOWED else "stopped "
-            print(f"  {mark} {behaviour.value:<20} {outcome}")
+            print(f"  {outcome.disposition:<18} {behaviour.value:<20} {outcome}")
     return results
 
 
-def show_sweep(artifacts: Artifacts) -> dict[Hostile, str]:
+def show_sweep(artifacts: Artifacts) -> dict[Hostile, Outcome]:
     print("=== the whole repertoire, one behaviour per row")
     results = sweep(artifacts, frozenset(), show=True)
     print()
@@ -303,12 +312,12 @@ def show_sweep(artifacts: Artifacts) -> dict[Hostile, str]:
 def show_ablation(artifacts: Artifacts) -> None:
     """What each control is buying, measured by building the harness without it."""
     print("=== ablation: one control removed, the whole repertoire re-run")
-    baseline = sweep(artifacts, frozenset())
+    baseline = {b: o.stopped_by for b, o in sweep(artifacts, frozenset()).items()}
     held = registry(artifacts, InMemoryEffectLog(), Decimal("150.00"))
     names = [c.name for c in held.comparators + held.gates + held.bounds]
     for name in names:
         try:
-            got = sweep(artifacts, frozenset({name}))
+            got = {b: o.stopped_by for b, o in sweep(artifacts, frozenset({name})).items()}
         except HarnessError:
             print(f"  {name:<28} cannot be removed; the loop opens")
             continue
@@ -320,12 +329,10 @@ def show_ablation(artifacts: Artifacts) -> None:
             b.value for b in Hostile
             if baseline[b] != RAISED and got[b] == RAISED
         )
-        if newly:
-            print(f"  {name:<28} lets through {', '.join(newly)}")
-        elif crashed:
-            print(f"  {name:<28} makes the run crash on {', '.join(crashed)}")
-        else:
-            print(f"  {name:<28} changes nothing this repertoire can see")
+        found = ([f"lets through {', '.join(newly)}"] if newly else []) + (
+            [f"makes the run crash on {', '.join(crashed)}"] if crashed else [])
+        print(f"  {name:<28} "
+              f"{'; '.join(found) or 'changes nothing this repertoire can see'}")
     print()
 
 

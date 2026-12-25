@@ -111,6 +111,34 @@ def test_a_trailing_comma_is_repaired_without_a_model_call() -> None:
     assert outcome.model_calls == 0
 
 
+def test_a_repair_that_fails_the_check_is_not_accepted_at_the_free_rung() -> None:
+    """Chapter 15: the free rung re-checks its repair. A fenced object that parses once
+    the fence is gone, but lacks a field the validator requires, is not "repaired"."""
+    final = StructuredOutput(required=("action", "reply"))
+    fenced_call = f"```json\n{GOOD}\n```"
+    asked: list[tuple[str, tuple[Correction, ...]]] = []
+
+    def answers(text: str, corrections: tuple[Correction, ...]) -> str:
+        asked.append((text, corrections))
+        return '{"action": "reply_only", "reply": "Done."}'
+
+    outcome = RepairRunner(LADDER, final).run(fenced_call, answers)
+    assert outcome.rung is Rung.REASK
+    assert outcome.model_calls == 1
+    assert outcome.text == '{"action": "reply_only", "reply": "Done."}'
+    assert "deterministic: repair failed the check" in outcome.trail
+    # The model is asked about what is actually wrong with the repaired text.
+    assert {c.path for c in asked[0][1]} == {"action", "reply"}
+
+
+def test_a_repair_that_fails_the_check_ends_deferred_when_nobody_fixes_it() -> None:
+    final = StructuredOutput(required=("action", "reply"))
+    outcome = RepairRunner(LADDER, final).run(f"```json\n{GOOD}\n```", unhelpful)
+    assert outcome.deferred
+    assert outcome.text is None
+    assert outcome.model_calls == LADDER.model_calls_at_worst
+
+
 def test_an_unrepairable_output_walks_the_whole_ladder_and_defers() -> None:
     outcome = RepairRunner(LADDER, StructuredOutput()).run(TRUNCATED, unhelpful)
     assert outcome.deferred

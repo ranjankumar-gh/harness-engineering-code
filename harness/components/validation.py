@@ -208,10 +208,18 @@ class RepairRunner:
                 repaired = next(
                     (c.repaired for c in verdict.corrections if c.repaired), None
                 )
-                if repaired is not None:
+                # Chapter 15: a repair is checked like any answer. A fence stripped
+                # from an object that lacks a required field is still not an answer;
+                # the repaired text goes up the ladder, so the re-ask names what is
+                # actually missing.
+                if repaired is not None and self.validator.check(repaired).passed:
                     trail.append("deterministic: repaired without a model call")
                     return RepairOutcome(Rung.DETERMINISTIC, repaired, calls, tuple(trail))
-                trail.append("deterministic: no repair available")
+                if repaired is not None:
+                    text = repaired
+                    trail.append("deterministic: repair failed the check")
+                else:
+                    trail.append("deterministic: no repair available")
 
             elif step.rung in (Rung.REASK, Rung.NARROW):
                 for _attempt in range(step.max_attempts):

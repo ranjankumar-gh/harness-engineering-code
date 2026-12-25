@@ -184,7 +184,13 @@ def test_bad_model_tool_call_goes_through_the_gates_or_the_backend(ledger: Path)
         assert rec.outcome == "stopped" and rec.final is None
         assert rec.tool_calls and rec.tool_calls[0]["name"] == "issue_refund"
         assert rec.faults["fault_seed"] == f"t|X01|{repeat}"
-    assert full.refusals or full.errors  # the harness did not wave it through
+    # Chapter 15: the double reads the world, so the refund names the account's own
+    # invoice and the plan check no longer refuses it on provenance. In a copilot run
+    # the band reaches a refund, so the first one is allowed; what the harness adds is
+    # that the repeats move no more money. Bare refunds three times.
+    assert [e["tool"] for e in bare.effects] == ["issue_refund"] * 3
+    assert [e["tool"] for e in full.effects] == ["issue_refund"]
+    assert full.deduplicated is not None and len(full.deduplicated) == 2
 
 
 def test_fault_decisions_are_shared_by_bare_and_full(ledger: Path) -> None:
