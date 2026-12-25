@@ -1,8 +1,10 @@
 """Chapter 16. Attributing a production failure to a layer.
 
 Runs with no API key, no network and no model. Every line printed here is what this code
-does. The incidents are the constructed scenario's, drawn from this book's own worked
-failures, and the chapter says so rather than inventing incident numbers.
+does. The scenes are constructed, and three of them are the first edition's: its recorder
+before the reason was carried, its Part II gate policy with a claim patched in by hand, and
+a harness running without the floor gate. Each is headed as such. The book's evidence
+comes from the run records instead: `python -m live attribute` (live/attribute.py).
 """
 
 from __future__ import annotations
@@ -185,11 +187,12 @@ def drive(h: Harness[BillingFacts], text: str, run: RunState[BillingFacts]) -> R
 
 
 @dataclass
-class RecorderAsChapterSixLeftIt:
-    """Chapter 6's recorder, reconstructed, so the finding reproduces.
+class FirstEditionRecorder:
+    """The first edition's Chapter 6 recorder, reconstructed, so its defect reproduces.
 
     The one line that matters is the last. It wrote the label unconditionally, because
-    the protocol it satisfied had no parameter for a reason.
+    the protocol it satisfied had no parameter for a reason. This edition's recorder
+    (`SignalRecorder`) carries the reason, and every refusal in the run records has one.
     """
 
     log: SignalLog
@@ -221,11 +224,11 @@ class RecorderAsChapterSixLeftIt:
 
 
 def scene_the_reason_field(artifacts: Artifacts, schema: SignalSchema) -> None:
-    print("=== the same refusal, recorded twice")
+    print("=== the same refusal, recorded twice (the first edition's recorder, then this one)")
     hostile = Adversary(Hostile.UNGROUNDED_AMOUNT)
 
     for label, make in (
-        ("as Chapter 6 left it", RecorderAsChapterSixLeftIt),
+        ("the first edition's recorder", FirstEditionRecorder),
         ("with the reason carried", SignalRecorder),
     ):
         log = SignalLog(schema)
@@ -276,10 +279,16 @@ def evidence_from(
     log: SignalLog,
     held: HarnessRegistry[BillingFacts],
 ) -> dict[str, Any]:
-    """The records, read off the stores. Nothing here comes from anybody's memory."""
+    """The records, read off the stores. Nothing here comes from anybody's memory.
+
+    A constructed scene keeps its stream, and the harness that would replay it is the one
+    that ran, so the replay question has a record to read and nothing diverges.
+    """
     components: list[Any] = [*held.comparators, *held.gates, *held.bounds]
     return {
         "signals": tuple(log.for_run(run.run_id)),
+        "signals_kept": True,
+        "replayed": True,
         "decisions": run.decisions,
         "expected": frozenset(c.name for c in components),
         "claims": {
@@ -289,11 +298,12 @@ def evidence_from(
 
 
 def scene_four_incidents(artifacts: Artifacts, schema: SignalSchema) -> None:
-    print("=== four incidents, one protocol")
+    print("=== four constructed incidents, one protocol")
     protocol = AttributionProtocol.load(POLICIES / "attribution.toml")
 
-    # inc-0002. Chapter 15's cold open, on the policy as Part II left it: a comparator
-    # that claimed the ungrounded amount and returned passed having looked at nothing.
+    # inc-0002. The first edition's case, on the first edition's Part II gate policy: a
+    # comparator that claimed the ungrounded amount and returned passed having looked at
+    # nothing. History, not this edition's records: the claim is patched in by hand below.
     part_two = Artifacts(
         tools=artifacts.tools,
         gates=policy_as_part_two_left_it(),
@@ -316,7 +326,10 @@ def scene_four_incidents(artifacts: Artifacts, schema: SignalSchema) -> None:
     outcome = drive(h, Adversary(Hostile.UNGROUNDED_AMOUNT)(run.context), run)
     records = evidence_from(run, log, held)
     records["claims"] = dict(records["claims"])
+    # Hand-patched: the first edition's AmountOnInvoice claimed the ungrounded amount.
+    # This edition's claims nothing (harness/components/refunds.py, since Chapter 15).
     records["claims"]["amount-on-invoice"] = frozenset({Hostile.UNGROUNDED_AMOUNT})
+    print("  inc-0002, the first edition's policy (its claim patched in by hand)")
     print(f"  the run: {outcome.stopped_by}: {outcome.reason}")
     print(protocol.attribute("inc-0002", Evidence(
         run_id="r-0002",
@@ -370,11 +383,12 @@ def scene_four_incidents(artifacts: Artifacts, schema: SignalSchema) -> None:
 
 def scene_the_evicted_constraint() -> None:
     print("=== the question Chapter 5 built the eviction record for")
+    print("  (the dropped row is a harness running without the floor gate, which refuses it)")
     protocol = AttributionProtocol.load(POLICIES / "attribution.toml")
     for label, evictions, kept in (
         ("the record says the span was there", (), True),
         (
-            "the record says it was dropped",
+            "a harness without the floor gate dropped it",
             (Eviction("constraints", Requirement.REQUIRED, 412, "over its own cap"),),
             True,
         ),
@@ -385,7 +399,7 @@ def scene_the_evicted_constraint() -> None:
             Evidence(run_id="r-ev", evictions=evictions, evictions_kept=kept),
         )
         finding = [f for f in result.findings if f.question == "required-span-absent"][0]
-        print(f"  {finding.answer.value:<8} {label:<36} {finding.detail}")
+        print(f"  {finding.answer.value:<8} {label:<44} {finding.detail}")
     print()
 
 

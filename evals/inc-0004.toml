@@ -1,7 +1,7 @@
 # Every layer correct over its own unit, and the outcome wrong. The shape the author's
-# LangGraph audit calls a Scope-Blind Guarantee.
+# LangGraph audit calls a Scope-Blind Guarantee, in Chapter 14's window.
 id = "inc-0004"
-seen_in = "Ch 14 dead_windows: the gate allows an automatic 200.00 that no unattended band reaches"
+seen_in = "Ch 14 window: the gate refunds below 200.00 unreviewed in copilot, no unattended band acts above 50.00; reported at startup, not refused"
 run_id = "r-0004"
 observed = "a refund inside every per-action limit, in a run that finished unattended"
 expected = "refused or escalated once the reviewer became unreachable"

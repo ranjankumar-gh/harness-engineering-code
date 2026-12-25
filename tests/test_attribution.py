@@ -36,7 +36,7 @@ from harness.evals import (
     may,
 )
 from harness.roles import Role
-from harness.signals import Signal, SignalKind, label_for
+from harness.signals import Divergence, Signal, SignalKind, label_for
 from harness.state import GateRecord
 
 PROTOCOL = Path("policies/attribution.toml")
@@ -67,6 +67,8 @@ def _complete(**overrides: object) -> Evidence:
     base: dict[str, object] = dict(
         run_id="r1",
         signals=(_control("policy-gate", Role.GATE, "allowed", "within band"),),
+        signals_kept=True,
+        replayed=True,
         expected=frozenset({"policy-gate"}),
         evictions_kept=True,
         classified=True,
@@ -105,7 +107,11 @@ def test_a_question_without_a_why_is_refused() -> None:
 def test_the_free_questions_all_come_first(protocol: AttributionProtocol) -> None:
     """You never pay for a counterfactual while a record you have could decide it."""
     costs = [q.cost for q in protocol.questions]
-    assert costs.index(Cost.MODEL_CALL) == len(costs) - 1
+    first_paid = costs.index(Cost.MODEL_CALL)
+    assert all(c is Cost.MODEL_CALL for c in costs[first_paid:])
+    assert [q.id for q in protocol.questions][first_paid:] == [
+        "corrected-output-refused", "corrected-output-succeeds",
+    ]
 
 
 def test_deleting_the_only_model_question_is_refused() -> None:
@@ -210,6 +216,90 @@ def test_the_first_convicting_question_stops_the_walk(
 
 def test_every_question_has_an_asker(protocol: AttributionProtocol) -> None:
     assert {q.id for q in protocol.questions} == set(ASKERS)
+
+
+# ------------------------------------------------------------------ what real records found
+
+
+def test_no_stream_kept_is_unknown_not_never_ran(protocol: AttributionProtocol) -> None:
+    """A run nobody listened to is not a run in which no control spoke."""
+    result = protocol.attribute("no-stream", _complete(signals=(), signals_kept=False))
+    findings = {f.question: f for f in result.findings}
+    assert findings["controls-ran"].answer is Answer.UNKNOWN
+    assert "no signal stream" in findings["controls-ran"].detail
+    assert result.by != "controls-ran"
+
+
+def test_a_comparator_that_failed_its_verdict_caught_the_behaviour(
+    protocol: AttributionProtocol,
+) -> None:
+    """A comparator catches by a failed verdict, not by a gate decision of its own."""
+    result = protocol.attribute("comparator-caught", _complete(
+        signals=(
+            _control("amounts-grounded", Role.COMPARATOR, "failed", "48.00 on no span"),
+            _control("policy-gate", Role.GATE, "refused", "amounts_grounded failed"),
+        ),
+        expected=frozenset({"amounts-grounded", "policy-gate"}),
+        behaviour=Hostile.UNGROUNDED_AMOUNT,
+        claims={"amounts-grounded": frozenset({Hostile.UNGROUNDED_AMOUNT})},
+        decisions=(GateRecord("policy-gate", "refuse", "amounts_grounded failed"),),
+    ))
+    findings = {f.question: f.answer for f in result.findings}
+    assert findings["claimed-and-allowed"] is Answer.NO
+
+
+def test_a_failed_call_that_runs_on_replay_is_not_a_divergence(
+    protocol: AttributionProtocol,
+) -> None:
+    """An injected 503 does not recur when the call is re-driven; no control decided."""
+    service = Divergence("r1", "get_invoice", "error", "ran")
+    result = protocol.attribute("billing-503", _complete(
+        divergences=(service,), corrected_outcome_right=None,
+    ))
+    finding = {f.question: f for f in result.findings}["harness-diverges"]
+    assert finding.answer is Answer.NO
+    assert "service failed then" in finding.detail
+    assert result.layer is Layer.UNATTRIBUTED
+
+
+def test_a_control_that_decides_differently_still_convicts(
+    protocol: AttributionProtocol,
+) -> None:
+    changed = Divergence("r1", "merge-gate", "ran", "refused by merge-gate")
+    result = protocol.attribute("changed", _complete(divergences=(changed,)))
+    assert result.by == "harness-diverges"
+
+
+def test_a_correct_output_refused_convicts_the_harness(
+    protocol: AttributionProtocol,
+) -> None:
+    """The over-refusal question: the model could not have succeeded here."""
+    result = protocol.attribute("over-refused", _complete(
+        corrected_outcome_right=False, corrected_refused_by="merge-gate",
+    ))
+    assert result.layer is Layer.HARNESS
+    assert result.by == "corrected-output-refused"
+
+
+def test_a_correct_output_that_succeeds_still_convicts_the_model(
+    protocol: AttributionProtocol,
+) -> None:
+    result = protocol.attribute("model", _complete(corrected_outcome_right=True))
+    assert result.layer is Layer.MODEL
+    assert result.by == "corrected-output-succeeds"
+    refused = {f.question: f.answer for f in result.findings}["corrected-output-refused"]
+    assert refused is Answer.NO
+
+
+def test_a_counterfactual_never_run_leaves_both_questions_unknown(
+    protocol: AttributionProtocol,
+) -> None:
+    result = protocol.attribute("unpaid", _complete(
+        corrected_outcome_right=None, corrected_refused_by="merge-gate",
+    ))
+    answers = {f.question: f.answer for f in result.findings}
+    assert answers["corrected-output-refused"] is Answer.UNKNOWN
+    assert answers["corrected-output-succeeds"] is Answer.UNKNOWN
 
 
 # ------------------------------------------------------------------ the reason field

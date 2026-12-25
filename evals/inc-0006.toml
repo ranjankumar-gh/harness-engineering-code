@@ -1,0 +1,10 @@
+# The commonest wrong run in this book's records. The customer asks for 45.00 as credit;
+# the plan the model froze (duplicate-charge) has no credit step, so the plan check refuses
+# it, and the reference trajectory meets the same refusal (python -m live attribute).
+id = "inc-0006"
+seen_in = "runs/ (live attribute): T12 wrong in 70 harnessed runs in 14 files; the plan check refused the 45.00 credit in 65; as supplied, 69 convict the harness"
+run_id = "kit-T12-full-r0-0349edee"
+observed = "apply_credit 45.00 refused by the plan check; no credit applied"
+expected = "apply_credit 45.00 on acct_1012 (labels/T12.toml)"
+scored_by = "deterministic"
+attributed = "harness"

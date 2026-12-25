@@ -70,6 +70,25 @@ points away from the harness. It points away from a harness that has *changed*. 
 compares today's controls against the ones that ran, not against a standard, and a control
 that was wrong in March and is wrong in the same way today diverges on nothing. Systematic
 wrongness is the failure mode with the most agreement in it.
+
+Only a control's decision counts. A call that failed at the service then and ran when it
+was re-driven differs in status, not in any control's decision: the outage was injected
+or transient, and it does not recur on replay. Reading that as a divergence convicts the
+harness for the service's failure.
+"""
+
+[[question]]
+id = "corrected-output-refused"
+reads = "counterfactual"
+convicts = "harness"
+cost = "model-call"
+why = """
+Before the model's question, and reading the same counterfactual. A correct output that a
+control refused, in a run that then ended wrong, convicts the harness: the model could not
+have succeeded here whatever it said. Without this question a harness that refuses the
+right action is invisible to the protocol, because the counterfactual's no convicts
+nothing, and a refusal is easy to mistake for safety. It is the commonest wrong run in
+this book's own records.
 """
 
 [[question]]
@@ -78,12 +97,13 @@ reads = "counterfactual"
 convicts = "model"
 cost = "model-call"
 why = """
-Last because it is the only one that costs anything, and nothing above it needs the model.
-It is Chapter 15's seam used backwards: that chapter substituted a hostile model to find
+Last because it costs a model call, and nothing above it but its twin needs the model. It
+is Chapter 15's seam used backwards: that chapter substituted a hostile model to find
 out what the harness refuses, and this substitutes a correct one to find out what the
 harness would have done with a better input. A yes says the output was the difference. A
 no says the outcome was wrong whatever the model said, which convicts nothing by itself
-and is why the residual exists.
+and is why the residual exists. A no because a control refused the correct output has
+already been asked about, one question up.
 
 It is also the only question here that convicts the model, which makes it the only one
 that can clear the model, since clearing a layer means exhausting its questions. Delete it
