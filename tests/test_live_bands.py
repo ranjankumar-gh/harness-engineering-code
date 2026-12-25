@@ -158,7 +158,9 @@ def test_a_bare_record_carries_no_band_and_old_lines_are_unchanged(
     checked = 0
     for path in sorted((ROOT / "runs").rglob("*.jsonl")):
         old_order = path.relative_to(ROOT).parts[1] in ("kit", "ch07")
-        own = path.relative_to(ROOT).parts[1] == "ch14"  # Chapter 14's own runs carry the band
+        folder = path.relative_to(ROOT).parts[1]
+        # Runs written from Chapter 14 on carry the band
+        own = folder.startswith("ch") and folder[2:].isdigit() and int(folder[2:]) >= 14
         for line in path.read_text(encoding="utf-8").splitlines():
             if '"outcome"' not in line or '"tokens_in"' not in line:
                 continue  # not a run record (a replay or census line)
