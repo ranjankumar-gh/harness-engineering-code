@@ -1,10 +1,13 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands|adversary|attribute|noise-census`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands|adversary|attribute|noise-census|readiness`.
 
     run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
           --repeats N
           [--tickets T01,T02] [--faults format_drift=0.3,...] [--model claude-haiku-5-5]
-          [--start-repeat K]
+          [--start-repeat K] [--probe]
           appends to runs/<chapter>/<variant>[-<faults>].jsonl and prints a summary.
+          `--probe` marks each record `"probe": true` (Chapter 17): planted traffic whose
+          answers the labels fixed before it ran, kept out of nothing but marked, so a
+          rate can leave it out; `readiness` reads its decisions as known answers.
           `without-retry` is the full harness without Chapter 8's retry of failed reads
           (live/retry.py); every other setup through the harness has it. `without-tiers`
           is the full harness with every amount band removed from its policy gate, the
@@ -117,6 +120,14 @@
           tickets, repeats 0-5, at one commit: set 1 (repeats 0-2) and set 2 (3-5) right
           by label, the gap per grade and in total, and the tickets whose six runs were
           mixed. A count over records, never a run: `noise` is the command that bills.
+    readiness PATHS... [--no-probes]
+          Chapter 17 (live/readiness.py): the readiness question over the records, per
+          file and in union, under the first edition's rule (a stopping outcome in the
+          window) and the tightened one (a right answer fixed before it ran, both sides,
+          on the current build), every decision judged against the ticket's label per
+          call; then, unless --no-probes, the offline known-answer probes on the current
+          build (live/probes.py) and the verdict after them; and resolved against right.
+          No model call, nothing written.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -379,6 +390,7 @@ def execute(
     budget_path: Path,
     probe_tokens_in: int | None = None,
     model_path: Literal["api", "cli", "scripted"] | None = None,
+    probe: bool = False,
 ) -> list[RunRecord]:
     """Run each repeat of each ticket, appending every record to OUT as it ends.
     BudgetExceeded propagates after the records so far are on disk."""
@@ -390,7 +402,8 @@ def execute(
                 ticket, make_model(), variant, chapter=chapter, repeat=repeat,
                 faults=faults, budget_path=budget_path,
             )).model_copy(update={"probe_tokens_in": probe_tokens_in,
-                                 "model_path": model_path})
+                                 "model_path": model_path,
+                                 "probe": True if probe else None})
             append(out, rec)
             done.append(rec)
     return done
@@ -498,6 +511,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--chapter", required=True)
     r.add_argument("--variant", required=True)
     r.add_argument("--repeats", type=int, required=True)
+    r.add_argument("--probe", action="store_true",
+                   help="mark each record as a known-answer probe (Chapter 17)")
     _common(r)
     pr = sub.add_parser("price")
     pr.add_argument("--n", type=int, default=5)
@@ -552,6 +567,10 @@ def parser() -> argparse.ArgumentParser:
                     help="the reference trajectories (reference/trajectories.toml)")
     nc = sub.add_parser("noise-census")
     nc.add_argument("paths", type=Path, nargs="+")
+    rd = sub.add_parser("readiness")
+    rd.add_argument("paths", type=Path, nargs="+")
+    rd.add_argument("--no-probes", action="store_true",
+                    help="leave out the offline known-answer probes on the current build")
     return ap
 
 
@@ -580,7 +599,7 @@ def _execute_and_print(
     try:
         done = execute(tickets, variant, chapter=chapter, repeats=repeats, faults=faults,
                        make_model=make, out=out, budget_path=a.budget, probe_tokens_in=probe,
-                       model_path=model_path(a.model))
+                       model_path=model_path(a.model), probe=getattr(a, "probe", False))
     except BudgetExceeded as exc:
         print(f"stopped: {exc}. Raise the cap in runs/budget.yml to continue; "
               f"the records already written stay in {out}.", file=sys.stderr)
@@ -779,6 +798,13 @@ def _noise_census(a: argparse.Namespace) -> int:
     return 0
 
 
+def _readiness(a: argparse.Namespace) -> int:
+    from live.readiness import census, report
+
+    print(report(census(a.paths, probes=not a.no_probes)), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -795,7 +821,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "retries": _retries, "keys": _keys, "plans": _plans,
                 "resumes": _resumes, "ceilings": _ceilings, "bands": _bands,
                 "adversary": _adversary, "attribute": _attribute,
-                "noise-census": _noise_census}
+                "noise-census": _noise_census, "readiness": _readiness}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:

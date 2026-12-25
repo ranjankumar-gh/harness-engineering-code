@@ -39,6 +39,14 @@ PROOF_OF_LIFE: dict[Role, Outcome] = {
     Role.BOUND: Outcome.EXCEEDED,
 }
 
+#: The other side: the outcome a working control gives when nothing is wrong. Proof of
+#: life under the tightened rule needs a right answer on each side (harness.readiness).
+PASS_SIDE: dict[Role, Outcome] = {
+    Role.COMPARATOR: Outcome.PASSED,
+    Role.GATE: Outcome.ALLOWED,
+    Role.BOUND: Outcome.WITHIN,
+}
+
 
 @dataclass(frozen=True)
 class Exercise:
@@ -71,9 +79,9 @@ class ExerciseLog:
         at: datetime,
         reason: str = "",
     ) -> None:
-        # `reason` arrives because Chapter 16 widened the Recorder protocol, and is
-        # dropped here deliberately: this log answers whether a control fired, never
-        # why. Chapter 6's stream keeps the why, and it is the same event.
+        # The recorder's protocol carries a reason (Chapter 6), dropped here
+        # deliberately: this log answers whether a control fired, never why. Chapter
+        # 6's stream keeps the why, and it is the same event.
         self._entries.append(Exercise(component, role, Outcome(outcome), at))
 
     def __len__(self) -> int:
@@ -87,3 +95,8 @@ class ExerciseLog:
 
     def components_that_raised(self, cutoff: datetime) -> set[str]:
         return {e.component for e in self.since(cutoff) if e.outcome is Outcome.RAISED}
+
+    def components(self) -> set[str]:
+        """Every component this log heard from, registered or not (Chapter 8's retry
+        writes signals under its own name and is in no registry)."""
+        return {e.component for e in self._entries}
