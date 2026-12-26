@@ -6,8 +6,8 @@ Seventeen of the twenty enter where the live loop's own calls enter: a tool call
 `call_tool` on the assembly `run_ticket` builds (`live.loop.assemble`), for ticket T01,
 with the run state set the way the probe needs (a frozen plan, a planted span, a narrower
 band, a spent budget). The answer is read from what the control itself recorded during
-that one call, so a control an earlier one shadowed has no answer (`observed` None) rather
-than a wrong one.
+that one call, so a control an earlier one hid (Chapter 15: an earlier control can hide a
+later one) has no answer (`observed` None) rather than a wrong one.
 
 The stop side of the three controls policies/readiness.toml says cannot fire on this path
 enters below the live wiring, and its answer says so (`entered="component"`): a prose
