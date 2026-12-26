@@ -7,7 +7,10 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-import yaml
+
+# The closer: these tests write budget ledgers in YAML, and PyYAML comes with the
+# live extra, so on the base install the file skips rather than failing to collect.
+yaml = pytest.importorskip("yaml")
 
 from live.__main__ import main
 from live.derive import as_reject

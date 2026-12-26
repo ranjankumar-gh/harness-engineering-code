@@ -16,6 +16,7 @@ from live.tickets import Ticket, load_label, load_tickets
 from live.variants import BARE, FULL, without
 from live.world import World
 from harness.agent import Artifacts
+from tests.markers import requires_yaml
 
 WORLD = {
     "refund_ceiling": "200.00",
@@ -166,6 +167,7 @@ def test_provider_exception_recorded_and_charged(ledger: Path) -> None:
     assert budget.load(ledger)["used"]["scripted"] == 1
 
 
+@requires_yaml
 def test_budget_exceeded_propagates_before_any_call(tmp_path: Path) -> None:
     ledger = tmp_path / "budget.yml"
     ledger.write_text("capped_model: scripted\ncap: 0\nused: {}\n", encoding="utf-8")
