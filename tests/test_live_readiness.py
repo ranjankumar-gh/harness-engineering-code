@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+
+# The closer: these tests write budget ledgers in YAML, and PyYAML comes with the
+# live extra, so on the base install the file skips rather than failing to collect.
+yaml = pytest.importorskip("yaml")
 
 from harness.liveness import Outcome
 from harness.readiness import POLICY_PATH, ReadinessPolicy, current_build

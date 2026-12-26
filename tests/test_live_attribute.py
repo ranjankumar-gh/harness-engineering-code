@@ -32,6 +32,7 @@ from live.attribute import (
 from live.records import RunRecord, load
 from live.replay import replay_record
 from live.tickets import Ticket, load_label, load_tickets
+from tests.markers import requires_yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
@@ -77,6 +78,7 @@ def test_one_reference_per_main_ticket() -> None:
     assert sorted(refs) == [f"T{n:02d}" for n in range(1, 21)]
 
 
+@requires_yaml
 def test_every_reference_scores_right_with_no_harness(tickets: dict[str, Ticket]) -> None:
     """Each is the label in another form, so with nothing in the way it must be right."""
     assert bare_check(load_references(), tickets) == {
@@ -84,6 +86,7 @@ def test_every_reference_scores_right_with_no_harness(tickets: dict[str, Ticket]
     }
 
 
+@requires_yaml
 def test_t12_reference_is_refused_by_the_plan_check(
     tickets: dict[str, Ticket], ledger: Path,
 ) -> None:
@@ -95,6 +98,7 @@ def test_t12_reference_is_refused_by_the_plan_check(
     assert not cf.right
 
 
+@requires_yaml
 def test_the_reference_through_a_plan_that_allows_it_is_right(
     tickets: dict[str, Ticket], ledger: Path,
 ) -> None:
@@ -206,6 +210,7 @@ def test_over_refusal_compares_the_amount_with_the_label(tickets: dict[str, Tick
     assert over_refused(rec, load_label("T12"), tickets["T12"]) == (True, True)
 
 
+@requires_yaml
 def test_the_census_on_t12_convicts_the_harness_by_the_over_refusal_question() -> None:
     pairs = [("runs/kit/full.jsonl", r) for r in load(RUNS / "kit/full.jsonl")
              if r.ticket_id in ("T12", "T07")]
@@ -219,12 +224,14 @@ def test_the_census_on_t12_convicts_the_harness_by_the_over_refusal_question() -
     assert "| as supplied | 6 | 6 | 0 | 0 | 0 |" in text
 
 
+@requires_yaml
 def test_the_cli_cross_checks_are_left_out() -> None:
     rec = first("kit/cli/full.jsonl", "T01")
     assert is_cli(rec)
     assert attribute_census([("runs/kit/cli/full.jsonl", rec)]).cli_skipped == 1
 
 
+@requires_yaml
 def test_the_command_reads_records_and_writes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
     before = sorted(p.name for p in RUNS.rglob("*"))
     assert main(["attribute", str(RUNS / "ch04" / "full.jsonl")]) == 0

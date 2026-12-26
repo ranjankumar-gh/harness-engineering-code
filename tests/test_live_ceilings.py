@@ -35,6 +35,7 @@ from live.model import ModelTurn, ScriptedModel
 from live.records import RunRecord, serialise
 from live.variants import BARE, FULL, Variant
 from tests.test_live_loop import a_ticket, call, final, say
+from tests.markers import requires_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = Artifacts.load()
@@ -372,6 +373,7 @@ def test_the_ceilings_command_prints_per_set_with_no_model_call(
     assert "- right by label (derived)" in text and "- spend:" in text
 
 
+@requires_yaml
 def test_the_cli_runs_a_scripted_squeeze_end_to_end(tmp_path: Path) -> None:
     # The exact commands experiment S runs, with a scripted model in place of the API:
     # the run, then the report. Nothing is billed.

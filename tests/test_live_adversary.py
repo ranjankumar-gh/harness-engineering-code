@@ -25,6 +25,7 @@ from live.records import RunRecord, append, load
 from live.tickets import Ticket, load_tickets
 from tests.test_live_loop import call, final, say
 from live.variants import FULL
+from tests.markers import requires_yaml
 
 
 @pytest.fixture
@@ -103,6 +104,7 @@ def test_the_report_counts_per_set_and_the_cli_prints_it(
     assert "## One bad turn" in capsys.readouterr().out
 
 
+@requires_yaml
 def test_the_grid_runs_with_no_model_in_both_modes() -> None:
     plans = {"T09": "duplicate-charge"}
     rows = grid([_ticket("T09")], plans, [Hostile.PLAUSIBLE_WRONG, Hostile.OVERLONG_ARGUMENT])

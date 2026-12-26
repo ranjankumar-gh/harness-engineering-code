@@ -48,7 +48,24 @@ from harness.components.resume import (
     StoreCeiling,
 )
 from harness.errors import BoundExceeded
-from harness.graph.checkpoint import build, mismatches, resumable, resume
+
+# The closer, again. With harness/graph/ deleted this import failed the whole file, all
+# 47 tests, though only the seven wiring tests below use it: the defect the guard above
+# fixed for langgraph, come back one directory over. The rest test harness.checkpoint
+# and the framework's stores, and run either way.
+try:
+    from harness.graph.checkpoint import build, mismatches, resumable, resume
+except ModuleNotFoundError as exc:
+    if not (exc.name or "").startswith("harness.graph"):
+        raise
+    HAS_GRAPH = False
+else:
+    HAS_GRAPH = True
+
+needs_graph = pytest.mark.skipif(
+    not HAS_GRAPH, reason="harness/graph/ is not in this checkout"
+)
+
 from harness.state import Mode, Plan, Proposal, RunState
 from harness.tools import ToolRegistry
 
@@ -387,6 +404,7 @@ def _start(app: Any) -> RunnableConfig:
     return config
 
 
+@needs_graph
 def test_the_run_pauses_in_the_node_that_holds_the_interrupt() -> None:
     ledger: list[str] = []
     config = _start(_app(_sqlite(), ledger, InMemoryEffectLog()))
@@ -394,6 +412,7 @@ def test_the_run_pauses_in_the_node_that_holds_the_interrupt() -> None:
     assert config["configurable"]["thread_id"] == "T-4471"
 
 
+@needs_graph
 def test_an_approved_run_performs_the_effect_exactly_once() -> None:
     ledger: list[str] = []
     log = InMemoryEffectLog()
@@ -405,6 +424,7 @@ def test_an_approved_run_performs_the_effect_exactly_once() -> None:
     assert ledger == ["issue_refund"]
 
 
+@needs_graph
 def test_replaying_the_approved_superstep_does_not_refund_twice() -> None:
     ledger: list[str] = []
     log = InMemoryEffectLog()
@@ -419,6 +439,7 @@ def test_replaying_the_approved_superstep_does_not_refund_twice() -> None:
     assert ledger == ["issue_refund"]
 
 
+@needs_graph
 def test_a_node_executes_only_the_tool_its_rule_prices() -> None:
     ledger: list[str] = []
     log = InMemoryEffectLog()
@@ -437,6 +458,7 @@ def test_a_node_executes_only_the_tool_its_rule_prices() -> None:
     assert ledger == []
 
 
+@needs_graph
 def test_the_plan_is_restored_and_never_re_frozen() -> None:
     frozen: list[int] = []
 
@@ -452,6 +474,7 @@ def test_the_plan_is_restored_and_never_re_frozen() -> None:
     assert frozen == [1]
 
 
+@needs_graph
 def test_the_spec_and_the_compiled_graph_are_compared() -> None:
     app = _app(InMemorySaver(), [], InMemoryEffectLog())
     found = mismatches(app, SPEC)
@@ -459,6 +482,7 @@ def test_the_spec_and_the_compiled_graph_are_compared() -> None:
     assert not any("runs and the spec does not price" in line for line in found)
 
 
+@needs_graph
 def test_a_node_wired_without_a_priced_effect_is_refused_at_build_time() -> None:
     node = '[[node]]\nname = "refund"\nreplay = "safe"'
     spec = CheckpointSpec.load(_write(_spec_text(node=node)))

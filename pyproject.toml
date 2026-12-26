@@ -16,18 +16,24 @@ dependencies = [
 
 [project.optional-dependencies]
 # Only the chapters that wire a graph need these. Nothing below harness/graph/
-# imports them, and the test suite runs without them: with langgraph uninstalled, 474 of
-# the 573 tests pass and 25 skip, the rest sitting in files skipped whole (counted
-# 2026-12-22; v1.0 was 292 of 386). The live-kit tests need PyYAML, which arrives here
-# through langchain-core; with it gone too, four live test files fail to collect. Deleting
-# harness/graph/ instead is a different experiment with a different answer (505 pass,
-# 22 fail, and tests/test_checkpoint.py fails to collect; v1.0 was 323), and the
+# imports them, and the test suite runs without them: with langgraph uninstalled and
+# PyYAML kept, 931 of the 1,077 tests pass and 29 skip, the other 117 sitting in five
+# files skipped whole (counted 2026-12-26 at the closing chapter, in a fresh
+# environment; 474 of 573 on 2026-12-22, and v1.0 was 292 of 386). The live-kit tests
+# that read a YAML budget ledger need PyYAML, which arrives here through
+# langchain-core; with it gone too, 827 pass and every other test skips. Deleting
+# harness/graph/ instead is a different experiment with a different answer (1,036
+# pass and 25 fail, the tests of the harness through the graph; v1.0 was 323), and the
 # closing chapter runs both because conflating them flatters the claim.
 #
 # That second clause was false until the closing chapter checked it. Two test files
 # imported langgraph at module scope with no guard, so 76 tests failed to collect
 # instead of skipping, and this comment had been wrong since Chapter 12 because nobody
 # ran the case it describes. Both files now carry the guard the other eight already had.
+# The second edition's closing chapter found the defect back in two forms: without
+# PyYAML four live test files failed to collect and 13 tests failed, and with
+# harness/graph/ deleted tests/test_checkpoint.py (47 tests) failed to collect. Both
+# are guarded now.
 graph = [
     "langgraph>=1.2,<2",
     "langchain>=1.4,<2",

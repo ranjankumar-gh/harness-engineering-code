@@ -18,6 +18,7 @@ from live import cli_model
 from live.cli_model import HAIKU, ClaudeCliModel, render_system, render_transcript
 from live.model import ModelTurn, ProviderFailed, ScriptedModel
 from live.records import RunRecord
+from tests.markers import requires_yaml
 
 TOOLS: list[dict[str, object]] = [
     {
@@ -367,6 +368,7 @@ def test_probe_runs_once_and_is_recorded(model: ClaudeCliModel,
     assert cli.probe_tokens(HAIKU) is None  # a bare model is the API path
 
 
+@requires_yaml
 def test_execute_records_probe_tokens(tmp_path: Path) -> None:
     from live.__main__ import execute, model_factory
     from live.faults import NO_FAULTS
@@ -382,6 +384,7 @@ def test_execute_records_probe_tokens(tmp_path: Path) -> None:
     assert [r.probe_tokens_in for r in done] == [33]
 
 
+@requires_yaml
 def test_tally_counts_billed_failures_and_misses(tmp_path: Path) -> None:
     from live.loop import run_ticket
     from live.tickets import load_tickets
@@ -404,6 +407,7 @@ def test_tally_counts_billed_failures_and_misses(tmp_path: Path) -> None:
             rec.duration_api_ms) == (50, 5, "0.002", "cli", 300)
 
 
+@requires_yaml
 def test_loop_sums_cli_cost_and_priced_keeps_it(tmp_path: Path) -> None:
     from live.__main__ import priced
     from live.loop import run_ticket
@@ -456,6 +460,7 @@ def test_model_path_selection() -> None:
     assert model_path("scripted:x.json") == "scripted"
 
 
+@requires_yaml
 def test_execute_records_model_path(tmp_path: Path) -> None:
     from live.__main__ import execute, model_factory
     from live.faults import NO_FAULTS

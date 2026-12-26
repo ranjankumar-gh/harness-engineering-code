@@ -1,4 +1,4 @@
-"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands|adversary|attribute|noise-census|readiness`.
+"""The command line: `python -m live run|price|noise|score|plant|roles|intake|probe|replay|census|retries|keys|plans|resumes|ceilings|bands|adversary|attribute|noise-census|readiness|routes`.
 
     run   --chapter chNN|kit --variant {full|full+intake|full+resume|bare|without-<control>}
           --repeats N
@@ -128,6 +128,12 @@
           call; then, unless --no-probes, the offline known-answer probes on the current
           build (live/probes.py) and the verdict after them; and resolved against right.
           No model call, nothing written.
+    routes PATHS...
+          The closing chapter (live/routes.py): which route each record took to the
+          tools, read from its setup (every setup but `bare` goes through Harness.act),
+          per setup: records, API path, through a harness, and the control signals each
+          harnessed record carries; and the live-kit modules that import harness.graph,
+          which is how the records through a graph are counted. No model call.
     probe [--model cli:claude-haiku-5-5]
           one trivial CLI call (system "Reply OK.", prompt "OK"); prints its input tokens
           and exits 1 if they pass PROBE_MAX_TOKENS_IN (700: the CLI's own fixed preamble
@@ -571,6 +577,8 @@ def parser() -> argparse.ArgumentParser:
     rd.add_argument("paths", type=Path, nargs="+")
     rd.add_argument("--no-probes", action="store_true",
                     help="leave out the offline known-answer probes on the current build")
+    ro = sub.add_parser("routes")
+    ro.add_argument("paths", type=Path, nargs="+")
     return ap
 
 
@@ -805,6 +813,14 @@ def _readiness(a: argparse.Namespace) -> int:
     return 0
 
 
+def _routes(a: argparse.Namespace) -> int:
+    from live.replay import load_records
+    from live.routes import report, routes
+
+    print(report(routes(load_records(a.paths))), end="")
+    return 0
+
+
 def _probe(a: argparse.Namespace) -> int:
     n = probe_tokens(a.model, again=True)
     if n is None:
@@ -821,7 +837,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "retries": _retries, "keys": _keys, "plans": _plans,
                 "resumes": _resumes, "ceilings": _ceilings, "bands": _bands,
                 "adversary": _adversary, "attribute": _attribute,
-                "noise-census": _noise_census, "readiness": _readiness}
+                "noise-census": _noise_census, "readiness": _readiness,
+                "routes": _routes}
     try:
         return commands[a.cmd](a)
     except ProbeFailed as exc:
