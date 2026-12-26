@@ -123,7 +123,7 @@ def _foreign(
     if not drawn:
         # It is in no span, so the only place it can have come from is the model, and it
         # is labelled the model's: never borrowed from the customer or a tool, which would
-        # be Chapter 4's Laundered Provenance in its upgraded direction.
+        # give the model's words an origin they did not arrive with.
         drawn = [Span(Origin.MODEL, "", "")]
 
     seen: set[tuple[Origin, str]] = set()

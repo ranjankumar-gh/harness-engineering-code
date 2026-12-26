@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.adversary import Adversary, Hostile
+from live.budget import scratch
 from live.faults import BAD_TURN_ORDER, _as_turn, _context
 from live.keys import set_of
 from live.loop import PLAN_PROMPT, run_ticket
@@ -344,9 +345,7 @@ def grid(tickets: Sequence[Ticket], plans: Mapping[str, str],
     """Every (ticket, behaviour, mode) once through the live loop, with no model."""
     out: list[GridRun] = []
     with tempfile.TemporaryDirectory() as tmp:
-        ledger = Path(tmp) / "budget.yml"
-        ledger.write_text("capped_model: scripted\ncap: 1000000\nused:\n  scripted: 0\n",
-                          encoding="utf-8")
+        ledger = scratch(Path(tmp) / "budget.json")
         for persistent in (True, False):
             for t in tickets:
                 plan = plans.get(t.ticket_id)

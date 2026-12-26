@@ -190,12 +190,13 @@ class HarnessRegistry(Generic[FactsT]):
 
 
 class Recorder(Protocol):
-    """Where the executor writes evidence that a control did something. Chapter 17.
+    """Where the executor writes evidence that a control did something. Chapter 6.
 
-    `reason` is Chapter 16, and it is late. The protocol had four parameters and none of
-    them was why, so the executor discarded every `decision.reason` it had just read and
-    the stream recorded a label in the reason field instead of a reason. The signal
-    schema requires the field and cannot tell the two apart.
+    `reason` is the control's own why. The first edition's protocol had four parameters
+    and none of them was why, so the executor discarded every `decision.reason` it had
+    just read and the stream recorded a label in the reason field instead of a reason.
+    The signal schema requires the field and cannot tell the two apart. Chapter 16 tells
+    that story; this protocol has carried the reason since Chapter 6.
 
     It defaults to empty because one caller genuinely has nothing to say: a bound that
     was within its ceiling returns None, by Chapter 3's design, so there is no detail to
