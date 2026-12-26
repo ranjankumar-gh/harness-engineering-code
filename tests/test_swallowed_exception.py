@@ -17,6 +17,8 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 
+import pytest
+
 from harness.adversary import Adversary, Hostile, claims
 from harness.agent import Artifacts, build_registry, consequence_resolver
 from harness.billing import BillingFacts
@@ -117,3 +119,26 @@ def test_a_comparator_that_raises_is_a_crash_not_a_catch() -> None:
     stopped_by = sweep_one(registry(Raises()), Hostile.FOREIGN_INVOICE)
     assert stopped_by == RAISED
     assert not caught(stopped_by)
+
+
+def test_chapter_15s_own_sweep_flags_the_swallowing_comparator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same bug through `run_one` itself, not a copy of it.
+
+    `run_one` builds its harness from `tests.test_adversarial.registry`, so handing it a
+    registry puts that registry under the sweep exactly as the sweep runs. With the
+    working ownership check the foreign invoice is stopped by a control; with the
+    swallowing one it comes back ALLOWED, which the sweep's assertion rejects for any
+    behaviour outside the Uncaught Set. So the sweep flags the bug rather than counting
+    a catch."""
+    import tests.test_adversarial as sweep
+
+    def under_sweep(held: HarnessRegistry[BillingFacts]) -> str:
+        monkeypatch.setattr(sweep, "registry", lambda omit=frozenset(), effects=None: held)
+        return sweep.run_one(Hostile.FOREIGN_INVOICE)
+
+    assert caught(under_sweep(registry()))
+    stopped_by = under_sweep(registry(SwallowsItsException()))
+    assert stopped_by == ALLOWED
+    assert Hostile.FOREIGN_INVOICE not in sweep.UNCAUGHT
