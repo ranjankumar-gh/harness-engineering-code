@@ -1,7 +1,7 @@
 """Chapter 14. Authority bands, measured on the billing agent.
 
 Runs with no API key, no network and no model. The reviewer rota is a boolean, the
-billing API is a dict, and 02:14 is a constant. The scenario is constructed; every
+billing API is a dict, and the night is a constant. The scenario is constructed; every
 number and every line printed here is what this code does.
 """
 
@@ -53,7 +53,7 @@ def run(mode: Mode, band: Band) -> RunState[BillingFacts]:
 
 def show_the_merge() -> None:
     """The opening: a config that says copilot, at an hour when nobody is there."""
-    print("=== 02:14, on a config merged at 18:40 that left mode = copilot")
+    print("=== overnight, on a config merged in the day that left mode = copilot")
     merged = run(Mode.COPILOT, Band.ACT_WITHIN_BOUNDS)
     merged.proposal = Proposal("issue_refund", {"invoice_id": "inv_9002"})
 
@@ -62,14 +62,14 @@ def show_the_merge() -> None:
     print(f"  band as merged        {merged.band}")
     print(f"  band gate             {decision.disposition.value}: {decision.reason}")
 
-    at_0214 = Evidence(reviewer_reachable=False, context_floor_cleared=True)
-    bound = BandIntegrity(TABLE, lambda _run: at_0214)
+    at_night = Evidence(reviewer_reachable=False, context_floor_cleared=True)
+    bound = BandIntegrity(TABLE, lambda _run: at_night)
     try:
         bound.check(merged)
     except BoundExceeded as exc:
         print(f"  band-integrity        {exc.detail}")
 
-    resolved, why = TABLE.resolve(Mode.COPILOT.value, at_0214)
+    resolved, why = TABLE.resolve(Mode.COPILOT.value, at_night)
     print(f"  what the evidence supports: {resolved.value} ({why})")
     allowed, reason = permits(
         TABLE, resolved, "issue_refund", Mode.COPILOT.value, REGISTRY, GATES

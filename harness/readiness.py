@@ -211,7 +211,8 @@ class Answer:
     """One known answer: what a control had to do, fixed before it ran, and what it did.
 
     `observed` is None when the control never answered: an earlier control decided first
-    (Chapter 15's shadowing), so the probe proved nothing about this one. `build` is the
+    (Chapter 15: an earlier control can hide a later one), so the probe proved nothing
+    about this one. `build` is the
     key of the code, policies and model it ran on (`build_key`). `entered` says where the
     probe came in: "model" (a real run, judged by its label), "harness" (a planted input
     at the executor the live loop builds) or "component" (below the live wiring, for a

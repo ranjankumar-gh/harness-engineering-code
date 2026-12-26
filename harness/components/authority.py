@@ -33,8 +33,8 @@ class BandIntegrity:
     """Bound. The run's band must be one the evidence still supports.
 
     This is the control the opening needed. A config merge can set any string it likes;
-    what it cannot do is make a reviewer answer at 02:14. The bound re-resolves the band
-    from evidence and refuses a run whose band is wider than the answer.
+    what it cannot do is put a reviewer on the overnight shift. The bound re-resolves the
+    band from evidence and refuses a run whose band is wider than the answer.
     """
 
     table: BandTable

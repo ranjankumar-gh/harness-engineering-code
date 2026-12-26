@@ -1,8 +1,8 @@
-# The budget config for the billing support agent. Chapter 13, re-keyed by Chapter 14.
+# The budget config for the billing support agent. Chapter 13.
 #
-# These were keyed by mode until Chapter 14. They are keyed by authority band now,
-# because how much a run may spend is a question about how much it is allowed to do,
-# and the band is the one ordered value that answers that.
+# The ceilings are keyed by authority band, because how much a run may spend is a
+# question about how much it is allowed to do, and the band answers that. Chapter 14
+# puts the bands in order and resolves a run's band from evidence.
 #
 # A run grows in three directions: what it spends, how many steps it takes in a row, and
 # how many it takes at once. Every ceiling here is checked against the next unit's worst
