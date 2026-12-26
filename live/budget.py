@@ -37,6 +37,17 @@ def _dump(data: dict[str, Any]) -> str:
     return yaml.safe_dump(data, sort_keys=False)
 
 
+def scratch(path: Path) -> Path:
+    """Write a throwaway ledger at PATH for scripted runs, and return PATH.
+
+    A scripted run is counted, never against the real cap. The ledger is JSON, which
+    `_parse` reads with or without PyYAML, so the offline commands that replay the loop
+    (`live attribute`, `live adversary --grid`) need no `live` extra for it."""
+    data = {"capped_model": "scripted", "cap": 1_000_000, "used": {"scripted": 0}}
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
 class BudgetExceeded(RuntimeError):
     """The capped model has used every run in its budget."""
 

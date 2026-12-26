@@ -61,6 +61,7 @@ from harness.components.assembly import Eviction, approximate_tokens
 from harness.roles import Role
 from harness.signals import Divergence, Signal, SignalKind
 from harness.state import GateRecord
+from live.budget import scratch
 from live.census import control_of
 from live.faults import NO_FAULTS, Faults, summarise_limits
 from live.loop import PLAN_PROMPT, SYSTEM_PROMPT, run_ticket
@@ -158,10 +159,7 @@ class ReferenceModel:
 def _ledger() -> Iterator[Path]:
     """A throwaway budget ledger: a scripted run is counted, never against the real cap."""
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "budget.yml"
-        path.write_text("capped_model: scripted\ncap: 1000000\nused:\n  scripted: 0\n",
-                        encoding="utf-8")
-        yield path
+        yield scratch(Path(tmp) / "budget.json")
 
 
 def counterfactual_faults(rec: RunRecord) -> Faults:
