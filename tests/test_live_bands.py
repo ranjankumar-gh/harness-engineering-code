@@ -146,8 +146,8 @@ def test_the_same_run_unmerged_refunds_unattended(ledger: Path) -> None:
     assert score(rec, load_label("T02")).correct
 
 
-#: Commits whose runs were appended to a pre-Chapter-14 folder after v1.1 (v1.2).
-V12_COMMITS = frozenset({"357c24e"})
+#: Commits whose runs went to a pre-Chapter-14 folder after v1.1 (v1.2: runs/ch02, runs/ch10-v12).
+V12_COMMITS = frozenset({"357c24e", "b654f6c"})
 
 
 def test_a_bare_record_carries_no_band_and_old_lines_are_unchanged(
