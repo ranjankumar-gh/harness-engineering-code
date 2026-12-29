@@ -52,6 +52,16 @@ def test_cli_run_accepts_kit_chapter(tmp_path: Path, capsys: pytest.CaptureFixtu
                      "--repeats", "1")) == 2
 
 
+def test_cli_run_accepts_an_edition_rerun_folder(tmp_path: Path) -> None:
+    """v1.2: a later edition re-runs a chapter's experiment into chNN-vNN."""
+    set_cap(tmp_path, 50)
+    assert main(args(tmp_path, "run", "--chapter", "ch10-v12", "--variant", "bare",
+                     "--repeats", "1", "--tickets", "T01")) == 0
+    assert len(load(tmp_path / "runs" / "ch10-v12" / "bare.jsonl")) == 1
+    assert main(args(tmp_path, "run", "--chapter", "ch10-12", "--variant", "bare",
+                     "--repeats", "1")) == 2
+
+
 def test_cli_run_names_file_by_faults(tmp_path: Path) -> None:
     set_cap(tmp_path, 50)
     assert main(args(tmp_path, "run", "--chapter", "ch09", "--variant", "bare", "--repeats", "1",
