@@ -7,6 +7,8 @@ no verdict and reads none, and it runs before the gate that needs verdicts.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from typing import Mapping, Protocol
 
@@ -111,6 +113,15 @@ def scan(
     return tuple(found)
 
 
+def _holds(text: str, value: str) -> bool:
+    """True when the text holds the value whole, not as part of a longer number or id.
+
+    "40.00" is not drawn from "940.00", nor "acct_4417" from "acct_44170": a model that
+    read the longer one did not copy the shorter. A full stop after the value still ends it.
+    """
+    return re.search(rf"(?<![\w.]){re.escape(value)}(?!\w|\.\d)", text) is not None
+
+
 def _foreign(
     name: str, value: str, context: Context, rule: MergeRule
 ) -> tuple[Match, ...]:
@@ -119,7 +130,7 @@ def _foreign(
     A value drawn from a permitted origin *and* a forbidden one is ambiguous, not
     permitted: nothing here can tell which of the two the model read.
     """
-    drawn: list[Span] = [s for s in context.spans if value in s.text]
+    drawn: list[Span] = [s for s in context.spans if _holds(s.text, value)]
     if not drawn:
         # It is in no span, so the only place it can have come from is the model, and it
         # is labelled the model's: never borrowed from the customer or a tool, which would
