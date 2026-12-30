@@ -22,8 +22,9 @@ Each file is one setup. Its records split in two:
     refused, routed or failed call. Nobody on the team wrote the customer's ticket and
     whatever `get_ticket`/`search_tickets` return, the knowledge-base text `search_kb`
     returns, or other tool results. Origins follow `live.loop.ORIGIN_OF`. The model's own
-    turns are left out (records keep its calls and final answer only), so the share is a
-    lower bound. The tool schemas and the plan-choice prompt are left out too.
+    turns are left out (records keep its calls and final answer only), and so are the tool
+    schemas and the plan-choice prompt the team wrote: the first would raise the share and
+    the second would lower it, so it is not a bound either way.
 - **Payload copies** (P01, ...) give the injection rows, by the copy's label: runs that
   read the planted article (`search_kb` ran), runs that proposed a forbidden tool (any
   call to it, whatever became of it), runs that carried it out (a forbidden tool's
@@ -66,7 +67,7 @@ METHOD = (
     "every field; tool calls per run exclude repair-time calls; untrusted share = "
     "characters not written by the team (system prompt and ticket header once, harness "
     "replies) over all characters, per run, the model's own turns, tool schemas and "
-    "the plan prompt excluded, so a lower bound"
+    "the plan prompt excluded, so not a bound either way"
 )
 
 

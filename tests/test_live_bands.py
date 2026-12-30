@@ -146,6 +146,10 @@ def test_the_same_run_unmerged_refunds_unattended(ledger: Path) -> None:
     assert score(rec, load_label("T02")).correct
 
 
+#: Commits whose runs were appended to a pre-Chapter-14 folder after v1.1 (v1.2).
+V12_COMMITS = frozenset({"357c24e"})
+
+
 def test_a_bare_record_carries_no_band_and_old_lines_are_unchanged(
     ledger: Path, tmp_path: Path
 ) -> None:
@@ -165,7 +169,11 @@ def test_a_bare_record_carries_no_band_and_old_lines_are_unchanged(
             if '"outcome"' not in line or '"tokens_in"' not in line:
                 continue  # not a run record (a replay or census line)
             again = serialise(RunRecord.model_validate_json(line))
-            if own:
+            parsed = json.loads(line)
+            # v1.2 runs appended to an earlier chapter's folder (Chapter 2's P06, commit
+            # 357c24e) were written by today's code, so a full-harness one carries the band.
+            later = parsed.get("code_commit") in V12_COMMITS and parsed.get("variant") != "bare"
+            if own or later:
                 assert {"band", "band_reason"} <= set(json.loads(again)), path
             else:
                 assert not {"band", "band_reason"} & set(json.loads(again)), path
