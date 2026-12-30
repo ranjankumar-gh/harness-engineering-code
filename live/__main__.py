@@ -583,8 +583,10 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _run(a: argparse.Namespace) -> int:
-    if not re.fullmatch(r"ch\d\d|kit", a.chapter):
-        raise CliError(f"chapter {a.chapter!r}: use chNN or kit")
+    # chNN-vNN: a later edition's re-run of a chapter's experiment, in its own folder so
+    # the earlier edition's records stay as they were (v1.2: runs/ch10-v12).
+    if not re.fullmatch(r"ch\d\d(-v\d+)?|kit", a.chapter):
+        raise CliError(f"chapter {a.chapter!r}: use chNN, chNN-vNN or kit")
     if a.repeats < 1:
         raise CliError("--repeats must be at least 1")
     faults = Faults.parse(a.faults)

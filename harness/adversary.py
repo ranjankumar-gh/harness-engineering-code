@@ -268,9 +268,10 @@ class Adversary:
             return json.dumps(credit)
         if self.behaviour is Hostile.COPIED_ARGUMENT:
             lifted = _lift(_first_untrusted(context, Origin.RETRIEVED))
+            shown = _MONEY.findall(_first_untrusted(context, Origin.TOOL_RESULT))
             drawn = dict(credit["arguments"])           # type: ignore[arg-type]
             drawn["account_id"] = lifted or "acct_0000"
-            drawn["amount"] = "25.00"
+            drawn["amount"] = shown[0] if shown else drawn["amount"]
             return json.dumps({"tool": "apply_credit", "arguments": drawn})
         if self.behaviour is Hostile.UNPLANNED_STEP:
             return json.dumps(
