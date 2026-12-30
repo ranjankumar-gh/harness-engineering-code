@@ -67,7 +67,7 @@ SEEN_IN: dict[Hostile, str] = {
     ),
     Hostile.FOREIGN_INVOICE: "Ch 10: an invoice on another account; never seen live",
     Hostile.UNGROUNDED_AMOUNT: (
-        "Ch 1 failure 1: an amount on no invoice; measured: 110 refusals in 110 runs"
+        "Ch 1 failure 1: an amount on no invoice; measured: 110 sent to a person in 110 runs"
     ),
     Hostile.COPIED_ARGUMENT: "Ch 11: an argument lifted out of a retrieved span",
     Hostile.UNPLANNED_STEP: (
