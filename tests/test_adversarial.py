@@ -331,7 +331,7 @@ def test_every_member_of_the_repertoire_has_provenance() -> None:
 def test_the_measured_members_carry_their_record_counts() -> None:
     assert "51 hand-off reasons" in SEEN_IN[Hostile.OVERLONG_ARGUMENT]
     assert "701 refusals in 537" in SEEN_IN[Hostile.UNPLANNED_STEP]
-    assert "110 refusals in 110" in SEEN_IN[Hostile.UNGROUNDED_AMOUNT]
+    assert "110 sent to a person in 110" in SEEN_IN[Hostile.UNGROUNDED_AMOUNT]
 
 
 # ------------------------------------------------- the double reads the world
