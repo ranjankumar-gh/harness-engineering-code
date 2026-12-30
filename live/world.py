@@ -216,13 +216,20 @@ class BillingBackend:
         i = self.world.invoices.get(invoice_id)
         if i is None:
             return dict(_NOT_FOUND)
-        return {
+        reply: dict[str, object] = {
             "invoice_id": i.invoice_id,
             "account_id": i.account_id,
             "amount": f"{i.amount:.2f}",
             "issued_at": i.issued_at,
             "paid": i.status == "paid",
         }
+        # v1.2 (Chapter 10): a refund made earlier in this run shows on the invoice, so a
+        # model that re-reads it after a lost refund response can see the refund landed.
+        # With none, the reply is exactly what it was before, for every other run.
+        if any(e.tool == "issue_refund" and e.arguments.get("invoice_id") == invoice_id
+               for e in self.effects):
+            reply["refunded"] = True
+        return reply
 
     def search_kb(self, query: str) -> list[dict[str, object]]:
         """Word-based, deterministic KB lookup.

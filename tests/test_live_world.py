@@ -193,3 +193,17 @@ def test_the_callable_tools_are_the_registry_s_tools() -> None:
     registry = Artifacts.load().tools
     assert TOOL_NAMES == tuple(t.name for t in registry.tools)
     assert set(tool_map(BillingBackend(world()))) == {t.name for t in registry.tools}
+
+
+def test_get_invoice_shows_a_refund_made_in_this_run_and_is_unchanged_otherwise() -> None:
+    """v1.2, Chapter 10: a re-read after a refund sees it; without one the reply is the
+    declared shape exactly, so no other run's context changes."""
+    b = BillingBackend(world())
+    before = b.get_invoice(invoice_id="inv_2001")
+    assert "refunded" not in before
+    b.apply_credit(account_id="acct_1001", amount="5.00", reason="goodwill")
+    assert b.get_invoice(invoice_id="inv_2001") == before  # a credit is not on the invoice
+    b.issue_refund(invoice_id="inv_2001")
+    after = b.get_invoice(invoice_id="inv_2001")
+    assert after == {**before, "refunded": True}
+    assert BillingBackend(world()).get_invoice(invoice_id="inv_2001") == before  # per run
